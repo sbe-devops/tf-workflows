@@ -13,7 +13,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 - **`tf-changed-stacks.yml` and `tf-stacks-gate.yml`: plan only the stacks a change can affect (D-30).**
   - **The selector:** a stack's own dir, or a local module it consumes (transitively), selects it. A workflow or lockfile change, an empty diff, or no computable diff selects ALL. A PR is diffed from its merge base.
   - **The gate** reads `toJSON(needs)` explicitly: a skipped plan passes only when nothing was selected.
-  - **Tests:** 27 cases and 15 mutants, plus a live self-test in `ci.yml`.
+  - **`tf-apply.yml` `superseded_paths`:** an older apply stands down if a newer commit on the default branch touches the stack (no silent revert). A commit not on the default branch is refused.
+  - **Tests:** 40 + 5 cases and 24 mutants, plus a live self-test in `ci.yml`.
 
 ### Fixed
 

@@ -9,8 +9,15 @@ name: tf-changed-stacks
 #   - a LOCAL module it consumes, transitively (`source = "./…"` or `"../…"` in any *.tf of the stack, and of
 #     those modules in turn). A registry or git module is pinned by a line in the stack, so a bump is a change
 #     to the stack itself.
-# EVERY stack is selected (fail safe, never fail quiet) when:
+#   - a file a stack (or one of its modules) READS by a relative path: a `file()` / `templatefile()` / … literal
+#     (`"../x"`, `"${path.module}/../x"`), or the TARGET of a symlink in its directory;
+#   - a local module source that was DELETED: every local `source` is in the closure whether or not it exists.
+# EVERY stack is selected (fail safe, never fail quiet: PROOF on #16) when:
 #   - a changed file matches `run_all_globs` (default: any workflow file, and any .terraform.lock.hcl);
+#   - a changed file belongs to NO stack's closure and matches no `ignore_globs` (default: Markdown, docs/,
+#     .github/ outside workflows, LICENSE): a dependency the selector can't see (a *.tf.json source, a
+#     computed path) then runs everything instead of nothing;
+#   - a relative path or symlink leaves the repository;
 #   - the diff is EMPTY, or cannot be computed (no base: a new branch, a force-push, workflow_dispatch, …).
 # A stack deleted in the change no longer exists, so it is never found and never planned.
 #
@@ -36,9 +43,23 @@ on:
         default: |
           .github/workflows/**
           **/.terraform.lock.hcl
+      ignore_globs:
+        description: >-
+          Newline-separated globs of files that affect no stack (a change to only these selects none). Anything
+          else outside every stack's closure selects ALL.
+        required: false
+        type: string
+        default: |
+          **/*.md
+          docs/**
+          .github/**
+          LICENSE*
+          .gitignore
     outputs:
       matrix:
-        description: 'The plan matrix: {"include":[{"stack":"<dir>"}]} (empty include when nothing is selected).'
+        description: >-
+          The matrix: {"include":[{"stack":"<dir>","paths":"<the stack's closure, newline-separated>"}]} (empty
+          include when nothing is selected). Pass `paths` to tf-apply.yml's `superseded_paths`.
         value: ${{ jobs.changes.outputs.matrix }}
       stacks:
         description: The selected stack directories, as a JSON list.
@@ -82,6 +103,7 @@ jobs:
           PUSH_AFTER: ${{ github.sha }}
           STACK_GLOBS: ${{ inputs.stack_globs }}
           RUN_ALL_GLOBS: ${{ inputs.run_all_globs }}
+          IGNORE_GLOBS: ${{ inputs.ignore_globs }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -106,7 +128,7 @@ jobs:
                   return bool(p) and fnmatch.fnmatchcase(p[0], q[0]) and rec(p[1:], q[1:])
               return rec(path.split("/"), pattern.split("/"))
 
-          stack_globs, run_all = globs("STACK_GLOBS"), globs("RUN_ALL_GLOBS")
+          stack_globs, run_all, ignore = globs("STACK_GLOBS"), globs("RUN_ALL_GLOBS"), globs("IGNORE_GLOBS")
           if not stack_globs:
               print("::error::stack_globs is empty"); sys.exit(1)
 
@@ -116,18 +138,40 @@ jobs:
           if not stacks:
               print(f"::error::no directory matching {stack_globs} holds a *.tf file"); sys.exit(1)
 
-          # Each stack's local-module closure (transitive), from `source = "./…" | "../…"`.
+          # Each stack's CLOSURE: what a change to can affect it. Its own dir; every local module source (transitive,
+          # and kept even when the module no longer exists, so a deleted module selects its consumers); every
+          # relative path literal (`file()`, `templatefile()`, …) and every symlink target, of the stack and of
+          # each module. A path leaving the repository can't be followed: that selects ALL (unresolved).
           src_re = re.compile(r'^\s*source\s*=\s*"(\.{1,2}/[^"]*)"', re.M)
-          def local_modules(d, seen):
-              for tf in Path(d).glob("*.tf"):
-                  for s in src_re.findall(tf.read_text(errors="replace")):
+          lit_re = re.compile(r'(?:"|\$\{path\.(?:module|root)\}/)((?:\.{1,2}/)+[^"${}*?]*)')
+          unresolved = []
+          def inside(p):
+              return not (p == ".." or p.startswith("../") or os.path.isabs(p))
+          def walk(d, seen):
+              for f in sorted(Path(d).iterdir()) if Path(d).is_dir() else []:
+                  if f.is_symlink():
+                      tgt = os.path.relpath(os.path.realpath(f))
+                      if not inside(tgt):
+                          unresolved.append(f"{f} -> {os.path.realpath(f)} (outside the repository)")
+                      elif tgt not in seen:
+                          seen.add(tgt); walk(tgt, seen) if Path(tgt).is_dir() else None
+                  if f.suffix != ".tf" or not f.is_file():
+                      continue
+                  text = f.read_text(errors="replace")
+                  for s in src_re.findall(text):
                       m = os.path.normpath(os.path.join(d, s.split("//")[0]))
-                      if m.startswith(".."):
-                          print(f"::error::{tf}: module source {s} leaves the repository"); sys.exit(1)
-                      if m not in seen and Path(m).is_dir():
-                          seen.add(m); local_modules(m, seen)
+                      if not inside(m):
+                          print(f"::error::{f}: module source {s} leaves the repository"); sys.exit(1)
+                      if m not in seen:
+                          seen.add(m); walk(m, seen)
+                  for lit in lit_re.findall(text):
+                      p = os.path.normpath(os.path.join(d, lit))
+                      if not inside(p):
+                          unresolved.append(f"{f}: {lit} (outside the repository)")
+                      else:
+                          seen.add(p)
               return seen
-          closure = {s: {s} | local_modules(s, set()) for s in stacks}
+          closure = {s: {s} | walk(s, set()) for s in stacks}
 
           # The diff.
           ev = os.environ.get("EVENT_NAME", "")
@@ -151,17 +195,24 @@ jobs:
                   changed = [l for l in r.stdout.splitlines() if l]
                   if not changed:
                       reason = "the diff is empty"
+          def under(f, d):
+              return f == d or f.startswith(d.rstrip("/") + "/")
           if not reason:
               hit = [c for c in changed if any(match(c, g) for g in run_all)]
               if hit:
                   reason = f"a run-all file changed: {hit[0]}" + (f" (+{len(hit) - 1} more)" if len(hit) > 1 else "")
+          if not reason and unresolved:
+              reason = f"a dependency can't be followed: {unresolved[0]}"
+          if not reason:
+              orphan = [c for c in changed if not any(match(c, g) for g in ignore)
+                        and not any(under(c, m) for s in stacks for m in closure[s])]
+              if orphan:
+                  reason = f"a changed file belongs to no stack and isn't ignored: {orphan[0]}" + (f" (+{len(orphan) - 1} more)" if len(orphan) > 1 else "")
 
           if reason:
               selected, every = stacks, True
           else:
               every = False
-              def under(f, d):
-                  return f == d or f.startswith(d.rstrip("/") + "/")
               selected = [s for s in stacks if any(under(c, m) for c in changed for m in closure[s])]
 
           print(f"stacks: {len(stacks)}; changed files: {len(changed)}; selected: {len(selected)}" + (f" (ALL: {reason})" if every else ""))
@@ -171,6 +222,6 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(f"### Changed stacks: {len(selected)} of {len(stacks)}\n\n")
               f.write((f"**ALL**, because {reason}.\n\n" if every else "") + "".join(f"- `{s}`\n" for s in selected))
-          out(matrix=json.dumps({"include": [{"stack": s} for s in selected]}, separators=(",", ":")),
+          out(matrix=json.dumps({"include": [{"stack": s, "paths": "\n".join(sorted(closure[s]))} for s in selected]}, separators=(",", ":")),
               stacks=json.dumps(selected, separators=(",", ":")), count=len(selected), all=str(every).lower())
           PY

@@ -94,6 +94,9 @@ jobs:
       - name: tests/changed-stacks.sh
         run: tests/changed-stacks.sh
 
+      - name: tests/apply-superseded.sh
+        run: tests/apply-superseded.sh
+
       - name: tests/mutate-changed-stacks.sh
         run: tests/mutate-changed-stacks.sh
 
@@ -187,7 +190,7 @@ jobs:
   changed-stacks-plan:
     name: tf-changed-stacks · the matrix a caller plans
     needs: changed-stacks
-    if: needs.changed-stacks.outputs.count != '0'
+    if: github.event_name == 'pull_request' && needs.changed-stacks.outputs.count != '0'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changed-stacks.outputs.matrix) }}
@@ -203,12 +206,40 @@ jobs:
           ls "$STACK"/*.tf >/dev/null || { echo "::error::selected stack $STACK has no *.tf"; exit 1; }
           echo "would plan $STACK"
 
+  # The README's apply shape, on a push (echo only): per-stack concurrency, the matrix's paths.
+  changed-stacks-apply:
+    name: tf-changed-stacks · the matrix a caller applies
+    needs: changed-stacks
+    if: github.event_name == 'push' && needs.changed-stacks.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changed-stacks.outputs.matrix) }}
+    concurrency:
+      group: tf-workflows-selftest-apply-${{ matrix.stack }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: the stack and its closure arrive
+        env:
+          STACK: ${{ matrix.stack }}
+          PATHS: ${{ matrix.paths }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PATHS" | grep -qxF "$STACK" || { echo "::error::the stack $STACK is not in its own paths"; exit 1; }
+          echo "would apply $STACK (superseded_paths: $(printf '%s' "$PATHS" | tr '\n' ' '))"
+
+  # The README's gate, on BOTH events: on a PR apply is not this event's; on a push, plan isn't.
   changed-stacks-gate:
     name: tf-stacks-gate · live
-    needs: [changed-stacks, changed-stacks-plan]
+    needs: [changed-stacks, changed-stacks-plan, changed-stacks-apply]
     if: always()
     uses: ./.github/workflows/tf-stacks-gate.yml
     with:
       results: ${{ toJSON(needs) }}
       selected_count: ${{ needs.changed-stacks.outputs.count }}
-      may_skip: changed-stacks-plan
+      changes_job: changed-stacks
+      may_skip: |
+        changed-stacks-plan
+        changed-stacks-apply
+      not_this_event: ${{ github.event_name == 'pull_request' && 'changed-stacks-apply' || 'changed-stacks-plan' }}

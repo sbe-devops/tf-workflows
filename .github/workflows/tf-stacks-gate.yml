@@ -8,8 +8,10 @@ name: tf-stacks-gate
 #     selected nothing (`selected_count` is "0");
 #   - anything else (failure, cancelled, a skip with stacks selected, an empty needs) fails the gate.
 #
-# The caller:  gate: { needs: [changes, plan], if: always(), uses: …/tf-stacks-gate.yml@vX,
-#                      with: { results: ${{ toJSON(needs) }}, selected_count: ${{ needs.changes.outputs.count }}, may_skip: plan } }
+#   - a job named in `not_this_event` (`apply` on a PR, `plan` on a push) may be `skipped` whatever the count;
+#   - every job named in `may_skip` / `not_this_event`, and `changes_job`, must BE in `results`: a job left out
+#     of the gate's `needs:` would never be checked, so the gate refuses rather than opens.
+# The caller: see tf-workflows' README (plan and apply in one workflow, one gate).
 
 on:
   workflow_call:
@@ -27,6 +29,19 @@ on:
         required: false
         type: string
         default: plan
+      not_this_event:
+        description: >-
+          Newline-separated job ids this EVENT never runs (e.g. `apply` on a pull_request, `plan` on a push):
+          those may be skipped whatever was selected. The caller computes it from github.event_name (see
+          the README template).
+        required: false
+        type: string
+        default: ""
+      changes_job:
+        description: The id of the tf-changed-stacks job; it must be in results, and succeed.
+        required: false
+        type: string
+        default: changes
 
 permissions: {}
 
@@ -42,6 +57,8 @@ jobs:
           RESULTS: ${{ inputs.results }}
           SELECTED: ${{ inputs.selected_count }}
           MAY_SKIP: ${{ inputs.may_skip }}
+          NOT_THIS_EVENT: ${{ inputs.not_this_event }}
+          CHANGES_JOB: ${{ inputs.changes_job }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -53,12 +70,20 @@ jobs:
           if not isinstance(needs, dict) or not needs:
               print("::error::the gate needs no job: nothing is gated"); sys.exit(1)
           sel = os.environ.get("SELECTED", "")
-          may = {j.strip() for j in os.environ.get("MAY_SKIP", "").splitlines() if j.strip()}
+          ids = lambda k: {j.strip() for j in os.environ.get(k, "").splitlines() if j.strip()}
+          may, other = ids("MAY_SKIP"), ids("NOT_THIS_EVENT")
+          # Every job the gate is told about must be in its needs: a gated job missing from `needs:` would
+          # otherwise never be looked at (PROOF on #16).
+          absent = sorted((may | other | {os.environ.get("CHANGES_JOB") or "changes"}) - set(needs))
+          if absent:
+              print("::error::not in the gate's needs (so never checked): " + ", ".join(absent)); sys.exit(1)
           bad = []
           for job, v in sorted(needs.items()):
               r = (v or {}).get("result")
               if r == "success":
                   continue
+              if r == "skipped" and job in other:
+                  print(f"  ok    {job}: skipped, and this event never runs it"); continue
               if r == "skipped" and job in may and sel == "0":
                   print(f"  ok    {job}: skipped, and no stack was selected"); continue
               bad.append(f"{job}={r}" + (f" (selected_count={sel!r})" if r == "skipped" else ""))
