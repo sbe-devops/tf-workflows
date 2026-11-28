@@ -1,0 +1,68 @@
+name: tf-stacks-gate
+
+# The ONE required check of a tf-changed-stacks caller (D-30). GitHub treats a SKIPPED job as passing, so a
+# gate that only `needs:` the plan job would go green when the plan never ran. This reads every needs result
+# EXPLICITLY:
+#   - every job must be `success`;
+#   - the jobs named in `may_skip` (the plan / apply matrix) may be `skipped` ONLY when tf-changed-stacks
+#     selected nothing (`selected_count` is "0");
+#   - anything else (failure, cancelled, a skip with stacks selected, an empty needs) fails the gate.
+#
+# The caller:  gate: { needs: [changes, plan], if: always(), uses: …/tf-stacks-gate.yml@vX,
+#                      with: { results: ${{ toJSON(needs) }}, selected_count: ${{ needs.changes.outputs.count }}, may_skip: plan } }
+
+on:
+  workflow_call:
+    inputs:
+      results:
+        description: The caller's `toJSON(needs)`.
+        required: true
+        type: string
+      selected_count:
+        description: tf-changed-stacks' `count` output ("" when the changes job itself did not finish).
+        required: true
+        type: string
+      may_skip:
+        description: Newline-separated job ids that may be skipped when nothing is selected (e.g. `plan`).
+        required: false
+        type: string
+        default: plan
+
+permissions: {}
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: every job succeeded (a skip only when nothing was selected)
+        env:
+          RESULTS: ${{ inputs.results }}
+          SELECTED: ${{ inputs.selected_count }}
+          MAY_SKIP: ${{ inputs.may_skip }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, sys
+          try:
+              needs = json.loads(os.environ.get("RESULTS") or "null")
+          except ValueError:
+              print("::error::results is not JSON"); sys.exit(1)
+          if not isinstance(needs, dict) or not needs:
+              print("::error::the gate needs no job: nothing is gated"); sys.exit(1)
+          sel = os.environ.get("SELECTED", "")
+          may = {j.strip() for j in os.environ.get("MAY_SKIP", "").splitlines() if j.strip()}
+          bad = []
+          for job, v in sorted(needs.items()):
+              r = (v or {}).get("result")
+              if r == "success":
+                  continue
+              if r == "skipped" and job in may and sel == "0":
+                  print(f"  ok    {job}: skipped, and no stack was selected"); continue
+              bad.append(f"{job}={r}" + (f" (selected_count={sel!r})" if r == "skipped" else ""))
+          if bad:
+              print("::error::not success: " + ", ".join(bad)); sys.exit(1)
+          print("✓ gate open: " + ", ".join(f"{j}={(v or {}).get('result')}" for j, v in sorted(needs.items())))
+          PY
