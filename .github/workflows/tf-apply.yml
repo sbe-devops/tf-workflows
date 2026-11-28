@@ -113,6 +113,16 @@ jobs:
           while IFS= read -r p; do [ -n "${p//[[:space:]]/}" ] && paths+=("$p"); done <<<"$PATHS"
           [ "${#paths[@]}" -gt 0 ] || { echo "::error::superseded_paths names no path"; exit 1; }
           newer="$(git log --format='%h %s' "HEAD..origin/${DEFAULT_BRANCH}" -- "${paths[@]}")"
+          # A newer commit that SKIPS CI (PROOF on #16): its run never applies the stack, so standing down here
+          # would leave the stack unapplied. Applying this older tree instead would apply a stale one. Neither
+          # is right, so stop loudly and say what to do.
+          skipped="$(git log --format='%h %s%n%b%x00' "HEAD..origin/${DEFAULT_BRANCH}" -- "${paths[@]}" \
+            | tr '\0' '\n' | grep -iE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' || true)"
+          if [ -n "$skipped" ]; then
+            echo "::error title=A newer commit skips CI::a commit newer than this one on ${DEFAULT_BRANCH} touches this stack and carries a CI-skip marker, so no run will apply it. Not applying this older tree. Apply the stack from a run at the newest commit (re-run without the marker, or dispatch)."
+            printf '%s\n' "$skipped"
+            exit 1
+          fi
           if [ -n "$newer" ]; then
             echo "superseded=true" >> "$GITHUB_OUTPUT"
             echo "::notice title=Superseded::a newer commit on ${DEFAULT_BRANCH} touches this stack; its run applies it. Not applying this older tree:"

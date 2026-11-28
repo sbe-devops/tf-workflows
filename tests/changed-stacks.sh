@@ -112,6 +112,8 @@ if grep -q "belongs to no stack and isn't ignored: scripts/helper.sh" "$work/log
 h="$(change modules/svc/main.tf)";          sel pull_request "$BASE" "$h"
 if [[ "$(val matrix)" == '{"include":[{"stack":"terraform/prd/app","paths":"modules/base\nmodules/svc\nterraform/prd/app"},{"stack":"terraform/tst/app","paths":"modules/base\nmodules/svc\nterraform/tst/app"}]}' ]]; then printf '✅ %s\n' "the matrix carries each stack's closure as paths (for tf-apply's superseded check)"; pass=$((pass+1)); else printf '❌ FAIL  %s\n        got %s\n' "the matrix carries each stack's closure as paths (for tf-apply's superseded check)" "$(val matrix)"; fail=$((fail+1)); fi
 h="$(change .github/workflows/terraform.yml)"; sel pull_request "$BASE" "$h"; expect "a workflow change selects ALL" 4 "$ALL" true
+h="$(change .github/actions/setup/action.yml)"; sel pull_request "$BASE" "$h"; expect "a composite-action change selects ALL (not swallowed by the .github/** ignore)" 4 "$ALL" true
+h="$(change .github/CODEOWNERS)";           sel pull_request "$BASE" "$h"; expect "other .github/ files (CODEOWNERS) are ignored" 0 '[]' false
 h="$(change terraform/tst/app/.terraform.lock.hcl)"; sel pull_request "$BASE" "$h"; expect "a lockfile change selects ALL" 4 "$ALL" true
 h="$(change)";                              sel pull_request "$BASE" "$h"; expect "an EMPTY diff selects ALL" 4 "$ALL" true
 h="$(change terraform/prd/net/main.tf)";    sel push 0000000000000000000000000000000000000000 "$h"; expect "a push with no before (a new branch) selects ALL" 4 "$ALL" true

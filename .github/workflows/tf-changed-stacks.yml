@@ -13,7 +13,9 @@ name: tf-changed-stacks
 #     (`"../x"`, `"${path.module}/../x"`), or the TARGET of a symlink in its directory;
 #   - a local module source that was DELETED: every local `source` is in the closure whether or not it exists.
 # EVERY stack is selected (fail safe, never fail quiet: PROOF on #16) when:
-#   - a changed file matches `run_all_globs` (default: any workflow file, and any .terraform.lock.hcl);
+#   - a changed file matches `run_all_globs` (default: any workflow file, any local composite action under
+#     .github/actions/ (run-all is checked BEFORE ignore_globs, so `.github/**` never swallows it), and any
+#     .terraform.lock.hcl);
 #   - a changed file belongs to NO stack's closure and matches no `ignore_globs` (default: Markdown, docs/,
 #     .github/ outside workflows, LICENSE): a dependency the selector can't see (a *.tf.json source, a
 #     computed path) then runs everything instead of nothing;
@@ -42,6 +44,7 @@ on:
         type: string
         default: |
           .github/workflows/**
+          .github/actions/**
           **/.terraform.lock.hcl
       ignore_globs:
         description: >-

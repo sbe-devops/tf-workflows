@@ -78,6 +78,11 @@ mutate A1 "an OLDER commit whose stack a newer commit touches: superseded" "the 
   '          if [ -n "$newer" ]; then' '          if false; then'
 mutate A2 "a newer commit touches the stack's MODULE (its closure): superseded" "only the FIRST path is checked" $A \
   '-- "${paths[@]}")"' '-- "${paths[0]}")"'
+mutate A4 "carries [skip ci]: refused loudly" "a newer [skip ci] commit is treated as superseding" $A \
+  '          if [ -n "$skipped" ]; then' '          if false; then'
+mutate C16 "a composite-action change selects ALL" "composite actions dropped from run-all (swallowed by the .github/** ignore)" $S \
+  '          .github/actions/**
+' ''
 mutate A3 "a commit not on the default branch: refused" "an off-branch commit is applied" $A \
   '            || { echo "::error::$(git rev-parse --short HEAD) is not on ${DEFAULT_BRANCH}: refusing to apply it"; exit 1; }' '            || true'
 # C12: a deleted module is caught TWICE, by its source (kept even when missing) and by the "../" literal rule (a

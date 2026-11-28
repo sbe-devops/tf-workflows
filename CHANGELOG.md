@@ -14,7 +14,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
   - **The selector:** a stack's own dir, or a local module it consumes (transitively), selects it. A workflow or lockfile change, an empty diff, or no computable diff selects ALL. A PR is diffed from its merge base.
   - **The gate** reads `toJSON(needs)` explicitly: a skipped plan passes only when nothing was selected.
   - **`tf-apply.yml` `superseded_paths`:** an older apply stands down if a newer commit on the default branch touches the stack (no silent revert). A commit not on the default branch is refused.
-  - **Tests:** 40 + 5 cases and 24 mutants, plus a live self-test in `ci.yml`.
+  - **A newer `[skip ci]` commit touching the stack** fails the older apply loudly, instead of leaving the stack unapplied. **`.github/actions/**`** is run-all.
+  - **Tests:** 42 + 7 cases and 26 mutants, plus a live self-test in `ci.yml`.
 
 ### Fixed
 

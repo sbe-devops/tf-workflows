@@ -257,6 +257,8 @@ jobs:
 **Why applies stay in order:** two applies of one stack never overlap (the per-stack group). A newer run that reaches a stack first doesn't get reverted, because the older run's `superseded_paths` check sees the newer commit on main touching the stack's closure and **skips**, saying so. A commit that isn't on the default branch is refused.
 - **Never re-run an older apply by hand:** it would stand down anyway. To re-apply, re-run the **newest** run that touched the stack.
 - Two overlapping applies of *different* stacks are fine.
+- **A newer commit that skips CI** (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`) and touches the stack makes the older apply **fail loudly** rather than stand down. Its own run never applies the stack, so standing down would leave it unapplied, and applying the older tree would apply a stale one. Apply it from a run at the newest commit.
+- **A composite action under `.github/actions/`** is a run-all file: it's checked before `ignore_globs`, so `.github/**` never swallows it.
 
 **The gate:**
 - **On a PR,** `apply` may be skipped (`not_this_event`), and `plan` may be skipped only if nothing was selected.
