@@ -305,8 +305,9 @@ done
 asserts "the destroy is PLANNED to a file" \
   'terraform plan -destroy .*-out=destroy\.tfplan' \
   "a teardown that is not planned to a file cannot be uploaded as evidence"
+# shellcheck disable=SC2016  # a regex on the workflow's literal text, not an expansion
 asserts "and the APPLY applies that saved plan" \
-  'terraform apply -input=false destroy\.tfplan' \
+  'terraform apply -input=false -lock-timeout="\$LOCK_TIMEOUT" destroy\.tfplan' \
   "applying anything else re-evaluates what a human already read"
 # 🔴 THE DESTROY PLAN AND APPLY STEPS ARE PINNED AS LITERALS, not checked for
 # the absence of one bad spelling. Measured on tf-aws-bootstrap#2:
@@ -341,6 +342,7 @@ assert_step_block() {
     /^[[:space:]]*$/   { next }            # blank: skip, keep looking
     /^[[:space:]]*#/   { next }            # comment: skip, keep looking
     /^        [^ ]/    { print; next }     # a key of THIS step (8 spaces)
+    /^          /      { print; next }     # a nested line of it (env values, a run: | body)
     { exit }                               # dedent: the steps list is over
   ' "$workflow"; })"
   if [ "$got" = "$expected" ]; then
@@ -395,12 +397,20 @@ name: Terraform Apply (the saved destroy plan)'
 # exactly what will run against a real state file. Changing the command is
 # allowed; changing it WITHOUT changing this literal is not.
 assert_step_block "the destroy PLAN step" '      - name: Terraform Plan (destroy)
-        run: terraform plan -destroy -input=false -no-color -out=destroy.tfplan
+        env:
+          LOCK_TIMEOUT: ${{ inputs.lock_timeout }}
+        run: |
+          [[ "$LOCK_TIMEOUT" =~ ^[0-9]{1,5}(s|m|h)$ ]] || { echo "::error::lock_timeout '"'"'$LOCK_TIMEOUT'"'"' is not <n>s, <n>m or <n>h"; exit 1; }
+          terraform plan -destroy -input=false -lock-timeout="$LOCK_TIMEOUT" -no-color -out=destroy.tfplan
         working-directory: ${{ inputs.working_directory }}'
 
 # shellcheck disable=SC2016  # same: YAML, not a shell expansion
 assert_step_block "the destroy APPLY step" '      - name: Terraform Apply (the saved destroy plan)
-        run: terraform apply -input=false destroy.tfplan
+        env:
+          LOCK_TIMEOUT: ${{ inputs.lock_timeout }}
+        run: |
+          [[ "$LOCK_TIMEOUT" =~ ^[0-9]{1,5}(s|m|h)$ ]] || { echo "::error::lock_timeout '"'"'$LOCK_TIMEOUT'"'"' is not <n>s, <n>m or <n>h"; exit 1; }
+          terraform apply -input=false -lock-timeout="$LOCK_TIMEOUT" destroy.tfplan
         working-directory: ${{ inputs.working_directory }}'
 
 denies "no bare 'terraform destroy' anywhere" \

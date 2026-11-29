@@ -21,6 +21,14 @@ on:
         required: false
         type: string
         default: "latest"
+      lock_timeout:
+        description: >-
+          How long terraform waits for the state lock before failing (terraform -lock-timeout), e.g. 5m.
+          0s fails at once. Since v0.14.0 a PR plan no longer queues behind another plan of the same
+          stack, so without a wait the second one fails on the lock.
+        required: false
+        type: string
+        default: "5m"
       environment:
         description: "GitHub Environment to run this job in. Declared HERE because `environment:` is not a valid key on a job that is a `uses:` reusable-workflow call. Empty means no environment — and therefore no `environment` claim in the OIDC token."
         required: false
@@ -188,5 +196,9 @@ jobs:
 
       - name: Terraform Apply
         if: steps.superseded.outputs.superseded != 'true'
-        run: terraform apply -input=false -auto-approve
+        env:
+          LOCK_TIMEOUT: ${{ inputs.lock_timeout }}
+        run: |
+          [[ "$LOCK_TIMEOUT" =~ ^[0-9]{1,5}(s|m|h)$ ]] || { echo "::error::lock_timeout '$LOCK_TIMEOUT' is not <n>s, <n>m or <n>h"; exit 1; }
+          terraform apply -input=false -lock-timeout="$LOCK_TIMEOUT" -auto-approve
         working-directory: ${{ inputs.working_directory }}
