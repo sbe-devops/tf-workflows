@@ -1,0 +1,26 @@
+name: PR text
+
+# A CI-skip marker in a PR's title, body or commit messages lands in the default branch's squash
+# commit, and GitHub then runs NO workflow on it: no CI, no release draft, no apply. It happened on
+# tf-workflows 3783cc4 (#17), 2026-11-29. This check fails such a PR before it can merge.
+#
+# Its own workflow, so a title or body edit (`edited`) re-runs only this, not the whole CI. To make
+# it block a merge, add "CI-skip marker check" to this repo's ruleset as a required check.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  skip-marker-check:
+    name: CI-skip marker check
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: sbe-devops/security-actions/.github/actions/skip-marker-check@725b8e8952f67c859872e92377aac7b5c2926760 # v0.6.0
