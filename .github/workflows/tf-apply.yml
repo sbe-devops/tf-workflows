@@ -31,6 +31,15 @@ on:
         required: false
         type: string
         default: ""
+      superseded_paths:
+        description: >-
+          Newline-separated paths (tf-changed-stacks' matrix `paths`: the stack's closure). When set, the apply is
+          SKIPPED as superseded if a commit NEWER than this one on the default branch touches any of them: that
+          newer run applies the stack, and applying this older tree after it would silently revert it (PROOF on
+          tf-workflows#16). Empty (the default) skips the check.
+        required: false
+        type: string
+        default: ""
     secrets:
       app_private_key:
         description: "GitHub App private key for reading private sbe-devops Terraform module repos."
@@ -81,6 +90,47 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ inputs.superseded_paths != '' && '0' || '1' }}
+
+      # Never apply an OLDER tree after a newer one. With per-stack concurrency (README) two applies of a stack
+      # never overlap, but a newer run can still reach the stack first; this older one then finds the newer commit
+      # on the default branch and stands down. The newer tree contains this one's change (the branch is linear),
+      # so nothing is lost. A commit that is not on the default branch at all is refused, not applied.
+      - name: Superseded by a newer commit?
+        id: superseded
+        if: inputs.superseded_paths != ''
+        env:
+          PATHS: ${{ inputs.superseded_paths }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [ -n "$DEFAULT_BRANCH" ] || { echo "::error::no default branch in the event"; exit 1; }
+          git fetch --no-tags --quiet origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          git merge-base --is-ancestor HEAD "origin/${DEFAULT_BRANCH}" \
+            || { echo "::error::$(git rev-parse --short HEAD) is not on ${DEFAULT_BRANCH}: refusing to apply it"; exit 1; }
+          paths=()
+          while IFS= read -r p; do [ -n "${p//[[:space:]]/}" ] && paths+=("$p"); done <<<"$PATHS"
+          [ "${#paths[@]}" -gt 0 ] || { echo "::error::superseded_paths names no path"; exit 1; }
+          newer="$(git log --format='%h %s' "HEAD..origin/${DEFAULT_BRANCH}" -- "${paths[@]}")"
+          # A newer commit that SKIPS CI (PROOF on #16): its run never applies the stack, so standing down here
+          # would leave the stack unapplied. Applying this older tree instead would apply a stale one. Neither
+          # is right, so stop loudly and say what to do.
+          skipped="$(git log --format='%h %s%n%b%x00' "HEAD..origin/${DEFAULT_BRANCH}" -- "${paths[@]}" \
+            | tr '\0' '\n' | grep -iE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' || true)"
+          if [ -n "$skipped" ]; then
+            echo "::error title=A newer commit skips CI::a commit newer than this one on ${DEFAULT_BRANCH} touches this stack and carries a CI-skip marker, so no run will apply it. Not applying this older tree. Apply the stack from a run at the newest commit (re-run without the marker, or dispatch)."
+            printf '%s\n' "$skipped"
+            exit 1
+          fi
+          if [ -n "$newer" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Superseded::a newer commit on ${DEFAULT_BRANCH} touches this stack; its run applies it. Not applying this older tree:"
+            printf '%s\n' "$newer"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+            echo "this is the newest commit touching the stack: applying"
+          fi
 
       # Cheap, and it is the difference between one AccessDenied and four
       # indistinguishable causes (no opt-in · wrong branch · wrong Environment
@@ -97,22 +147,25 @@ jobs:
           fi
 
       - name: Configure AWS credentials
+        if: steps.superseded.outputs.superseded != 'true'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ inputs.role_arn }}
           aws-region: ${{ inputs.aws_region }}
 
       - uses: hashicorp/setup-terraform@v3
+        if: steps.superseded.outputs.superseded != 'true'
         with:
           terraform_version: ${{ inputs.terraform_version }}
 
       - name: Terraform Format Check
+        if: steps.superseded.outputs.superseded != 'true'
         run: terraform fmt -check -recursive
         working-directory: ${{ inputs.working_directory }}
 
       - name: Generate token for private modules
         id: module-token
-        if: env.APP_ID != ''
+        if: env.APP_ID != '' && steps.superseded.outputs.superseded != 'true'
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ inputs.app_id }}
@@ -129,9 +182,11 @@ jobs:
           git config --global url."https://oauth2:${MODULE_TOKEN}@github.com".insteadOf "https://github.com"
 
       - name: Terraform Init
+        if: steps.superseded.outputs.superseded != 'true'
         run: terraform init -input=false -upgrade
         working-directory: ${{ inputs.working_directory }}
 
       - name: Terraform Apply
+        if: steps.superseded.outputs.superseded != 'true'
         run: terraform apply -input=false -auto-approve
         working-directory: ${{ inputs.working_directory }}

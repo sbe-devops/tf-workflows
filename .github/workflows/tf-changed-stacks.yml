@@ -1,0 +1,230 @@
+name: tf-changed-stacks
+
+# D-30 (Eric, 2026-11-28: "It's killing us for time and money"; FB D409): plan only the Terraform stacks a change
+# can affect, instead of every stack on every PR. One fitbooks-io/infra PR ran 77 jobs, about 43 billed minutes.
+#
+# A STACK is a directory matching one of `stack_globs` that holds at least one *.tf file. A stack is SELECTED when
+# a changed file is inside:
+#   - the stack's own directory; or
+#   - a LOCAL module it consumes, transitively (`source = "./…"` or `"../…"` in any *.tf of the stack, and of
+#     those modules in turn). A registry or git module is pinned by a line in the stack, so a bump is a change
+#     to the stack itself.
+#   - a file a stack (or one of its modules) READS by a relative path: a `file()` / `templatefile()` / … literal
+#     (`"../x"`, `"${path.module}/../x"`), or the TARGET of a symlink in its directory;
+#   - a local module source that was DELETED: every local `source` is in the closure whether or not it exists.
+# EVERY stack is selected (fail safe, never fail quiet: PROOF on #16) when:
+#   - a changed file matches `run_all_globs` (default: any workflow file, any local composite action under
+#     .github/actions/ (run-all is checked BEFORE ignore_globs, so `.github/**` never swallows it), and any
+#     .terraform.lock.hcl);
+#   - a changed file belongs to NO stack's closure and matches no `ignore_globs` (default: Markdown, docs/,
+#     .github/ outside workflows, LICENSE): a dependency the selector can't see (a *.tf.json source, a
+#     computed path) then runs everything instead of nothing;
+#   - a relative path or symlink leaves the repository;
+#   - the diff is EMPTY, or cannot be computed (no base: a new branch, a force-push, workflow_dispatch, …).
+# A stack deleted in the change no longer exists, so it is never found and never planned.
+#
+# The CALLER owns the rest, as tf-workflows' README shows:
+#   - the plan job: `strategy.matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}`, `if: needs.changes.outputs.count != '0'`;
+#   - the gate: `tf-stacks-gate.yml` with `toJSON(needs)`, which refuses a skipped job unless nothing was selected;
+#   - concurrency: a PR cancels its own older runs, an APPLY never does.
+
+on:
+  workflow_call:
+    inputs:
+      stack_globs:
+        description: >-
+          Newline-separated glob patterns (fnmatch, `*` within one path segment, `**` across) of the stack
+          directories, relative to the repo root, e.g. `terraform/*/*`. A matching directory with a *.tf file is a
+          stack.
+        required: true
+        type: string
+      run_all_globs:
+        description: Newline-separated globs; a changed file matching any of them selects EVERY stack.
+        required: false
+        type: string
+        default: |
+          .github/workflows/**
+          .github/actions/**
+          **/.terraform.lock.hcl
+      ignore_globs:
+        description: >-
+          Newline-separated globs of files that affect no stack (a change to only these selects none). Anything
+          else outside every stack's closure selects ALL.
+        required: false
+        type: string
+        default: |
+          **/*.md
+          docs/**
+          .github/**
+          LICENSE*
+          .gitignore
+    outputs:
+      matrix:
+        description: >-
+          The matrix: {"include":[{"stack":"<dir>","paths":"<the stack's closure, newline-separated>"}]} (empty
+          include when nothing is selected). Pass `paths` to tf-apply.yml's `superseded_paths`.
+        value: ${{ jobs.changes.outputs.matrix }}
+      stacks:
+        description: The selected stack directories, as a JSON list.
+        value: ${{ jobs.changes.outputs.stacks }}
+      count:
+        description: How many stacks are selected ("0" means none, and the plan job is skipped).
+        value: ${{ jobs.changes.outputs.count }}
+      all:
+        description: '"true" when every stack was selected by a run-all rule.'
+        value: ${{ jobs.changes.outputs.all }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: changed stacks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      stacks: ${{ steps.select.outputs.stacks }}
+      count: ${{ steps.select.outputs.count }}
+      all: ${{ steps.select.outputs.all }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Everything the selector reads comes in through env (never pasted into the script).
+      - name: Select the stacks
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          STACK_GLOBS: ${{ inputs.stack_globs }}
+          RUN_ALL_GLOBS: ${{ inputs.run_all_globs }}
+          IGNORE_GLOBS: ${{ inputs.ignore_globs }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import fnmatch, json, os, re, subprocess, sys
+          from pathlib import Path, PurePosixPath
+
+          def out(**kv):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  for k, v in kv.items():
+                      f.write(f"{k}={v}\n")
+
+          def globs(name):
+              return [g.strip() for g in os.environ.get(name, "").splitlines() if g.strip()]
+
+          def match(path, pattern):
+              # `**` spans segments; `*` stays inside one (fnmatch's `*` crosses `/`, so split by segments).
+              def rec(p, q):
+                  if not q:
+                      return not p
+                  if q[0] == "**":
+                      return any(rec(p[i:], q[1:]) for i in range(len(p) + 1))
+                  return bool(p) and fnmatch.fnmatchcase(p[0], q[0]) and rec(p[1:], q[1:])
+              return rec(path.split("/"), pattern.split("/"))
+
+          stack_globs, run_all, ignore = globs("STACK_GLOBS"), globs("RUN_ALL_GLOBS"), globs("IGNORE_GLOBS")
+          if not stack_globs:
+              print("::error::stack_globs is empty"); sys.exit(1)
+
+          # The stacks: every directory matching a glob that holds a *.tf file.
+          stacks = sorted({str(PurePosixPath(*d.parts)) for d in (p.parent for p in Path(".").rglob("*.tf"))
+                           if ".terraform" not in d.parts and any(match(str(PurePosixPath(*d.parts)), g) for g in stack_globs)})
+          if not stacks:
+              print(f"::error::no directory matching {stack_globs} holds a *.tf file"); sys.exit(1)
+
+          # Each stack's CLOSURE: what a change to can affect it. Its own dir; every local module source (transitive,
+          # and kept even when the module no longer exists, so a deleted module selects its consumers); every
+          # relative path literal (`file()`, `templatefile()`, …) and every symlink target, of the stack and of
+          # each module. A path leaving the repository can't be followed: that selects ALL (unresolved).
+          src_re = re.compile(r'^\s*source\s*=\s*"(\.{1,2}/[^"]*)"', re.M)
+          lit_re = re.compile(r'(?:"|\$\{path\.(?:module|root)\}/)((?:\.{1,2}/)+[^"${}*?]*)')
+          unresolved = []
+          def inside(p):
+              return not (p == ".." or p.startswith("../") or os.path.isabs(p))
+          def walk(d, seen):
+              for f in sorted(Path(d).iterdir()) if Path(d).is_dir() else []:
+                  if f.is_symlink():
+                      tgt = os.path.relpath(os.path.realpath(f))
+                      if not inside(tgt):
+                          unresolved.append(f"{f} -> {os.path.realpath(f)} (outside the repository)")
+                      elif tgt not in seen:
+                          seen.add(tgt); walk(tgt, seen) if Path(tgt).is_dir() else None
+                  if f.suffix != ".tf" or not f.is_file():
+                      continue
+                  text = f.read_text(errors="replace")
+                  for s in src_re.findall(text):
+                      m = os.path.normpath(os.path.join(d, s.split("//")[0]))
+                      if not inside(m):
+                          print(f"::error::{f}: module source {s} leaves the repository"); sys.exit(1)
+                      if m not in seen:
+                          seen.add(m); walk(m, seen)
+                  for lit in lit_re.findall(text):
+                      p = os.path.normpath(os.path.join(d, lit))
+                      if not inside(p):
+                          unresolved.append(f"{f}: {lit} (outside the repository)")
+                      else:
+                          seen.add(p)
+              return seen
+          closure = {s: {s} | walk(s, set()) for s in stacks}
+
+          # The diff.
+          ev = os.environ.get("EVENT_NAME", "")
+          zero = re.compile(r"^0*$")
+          base = head = ""
+          if ev in ("pull_request", "pull_request_target"):
+              base, head = os.environ.get("PR_BASE", ""), os.environ.get("PR_HEAD", "")
+              rng = f"{base}...{head}"   # from the merge base: only the PR's own changes
+          elif ev == "push":
+              base, head = os.environ.get("PUSH_BEFORE", ""), os.environ.get("PUSH_AFTER", "")
+              rng = f"{base}..{head}"
+          reason = ""
+          changed = []
+          if not base or not head or zero.match(base):
+              reason = f"no diff base for event {ev or '(none)'}"
+          else:
+              r = subprocess.run(["git", "diff", "--name-only", "--no-renames", rng], capture_output=True, text=True)
+              if r.returncode != 0:
+                  reason = f"git diff {rng} failed ({r.stderr.strip()[:200]})"
+              else:
+                  changed = [l for l in r.stdout.splitlines() if l]
+                  if not changed:
+                      reason = "the diff is empty"
+          def under(f, d):
+              return f == d or f.startswith(d.rstrip("/") + "/")
+          if not reason:
+              hit = [c for c in changed if any(match(c, g) for g in run_all)]
+              if hit:
+                  reason = f"a run-all file changed: {hit[0]}" + (f" (+{len(hit) - 1} more)" if len(hit) > 1 else "")
+          if not reason and unresolved:
+              reason = f"a dependency can't be followed: {unresolved[0]}"
+          if not reason:
+              orphan = [c for c in changed if not any(match(c, g) for g in ignore)
+                        and not any(under(c, m) for s in stacks for m in closure[s])]
+              if orphan:
+                  reason = f"a changed file belongs to no stack and isn't ignored: {orphan[0]}" + (f" (+{len(orphan) - 1} more)" if len(orphan) > 1 else "")
+
+          if reason:
+              selected, every = stacks, True
+          else:
+              every = False
+              selected = [s for s in stacks if any(under(c, m) for c in changed for m in closure[s])]
+
+          print(f"stacks: {len(stacks)}; changed files: {len(changed)}; selected: {len(selected)}" + (f" (ALL: {reason})" if every else ""))
+          for s in selected:
+              why = "run-all" if every else ", ".join(sorted(m for m in closure[s] if any(c == m or c.startswith(m + "/") for c in changed)))
+              print(f"  plan  {s}   <- {why}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### Changed stacks: {len(selected)} of {len(stacks)}\n\n")
+              f.write((f"**ALL**, because {reason}.\n\n" if every else "") + "".join(f"- `{s}`\n" for s in selected))
+          out(matrix=json.dumps({"include": [{"stack": s, "paths": "\n".join(sorted(closure[s]))} for s in selected]}, separators=(",", ":")),
+              stacks=json.dumps(selected, separators=(",", ":")), count=len(selected), all=str(every).lower())
+          PY

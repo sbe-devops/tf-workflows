@@ -92,6 +92,21 @@ jobs:
       - name: tests/mutate-checkov.sh
         run: tests/mutate-checkov.sh
 
+      # tf-changed-stacks (D-30): the selector and the gate, extracted from their workflow files and run against
+      # a fixture git repository (27 cases), then 15 mutants. They read the workflows with PyYAML: the runner's
+      # if present, else a pinned install (the only dependency, and only for these two).
+      - name: PyYAML for the changed-stacks tests
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user 'pyyaml==6.0.2'
+
+      - name: tests/changed-stacks.sh
+        run: tests/changed-stacks.sh
+
+      - name: tests/apply-superseded.sh
+        run: tests/apply-superseded.sh
+
+      - name: tests/mutate-changed-stacks.sh
+        run: tests/mutate-changed-stacks.sh
+
       - name: Shellcheck the test scripts
         run: shellcheck tests/*.sh
 
@@ -168,3 +183,70 @@ jobs:
           cat "$RUNNER_TEMP/example.out"
           grep -qF 'Reference to undeclared input variable' "$RUNNER_TEMP/example.out" \
             || { echo "::error::validate failed via the example, but not for the module's error"; exit 1; }
+
+  # ── tf-changed-stacks.yml + tf-stacks-gate.yml themselves, called the way a caller calls them ─────────────
+  # The two fixture modules stand in for stacks. A PR that touches .github/workflows/ selects ALL (both); one
+  # that touches only a fixture selects just it. The plan job only echoes (no Terraform), and the gate reads
+  # every result explicitly, so a skipped plan with stacks selected would fail here.
+  changed-stacks:
+    name: tf-changed-stacks · live, on the fixture modules
+    uses: ./.github/workflows/tf-changed-stacks.yml
+    with:
+      stack_globs: tests/fixtures/module-ci/*
+
+  changed-stacks-plan:
+    name: tf-changed-stacks · the matrix a caller plans
+    needs: changed-stacks
+    if: github.event_name == 'pull_request' && needs.changed-stacks.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changed-stacks.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: the selected stack exists
+        env:
+          STACK: ${{ matrix.stack }}
+        run: |
+          set -euo pipefail
+          ls "$STACK"/*.tf >/dev/null || { echo "::error::selected stack $STACK has no *.tf"; exit 1; }
+          echo "would plan $STACK"
+
+  # The README's apply shape, on a push (echo only): per-stack concurrency, the matrix's paths.
+  changed-stacks-apply:
+    name: tf-changed-stacks · the matrix a caller applies
+    needs: changed-stacks
+    if: github.event_name == 'push' && needs.changed-stacks.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changed-stacks.outputs.matrix) }}
+    concurrency:
+      group: tf-workflows-selftest-apply-${{ matrix.stack }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: the stack and its closure arrive
+        env:
+          STACK: ${{ matrix.stack }}
+          PATHS: ${{ matrix.paths }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PATHS" | grep -qxF "$STACK" || { echo "::error::the stack $STACK is not in its own paths"; exit 1; }
+          echo "would apply $STACK (superseded_paths: $(printf '%s' "$PATHS" | tr '\n' ' '))"
+
+  # The README's gate, on BOTH events: on a PR apply is not this event's; on a push, plan isn't.
+  changed-stacks-gate:
+    name: tf-stacks-gate · live
+    needs: [changed-stacks, changed-stacks-plan, changed-stacks-apply]
+    if: always()
+    uses: ./.github/workflows/tf-stacks-gate.yml
+    with:
+      results: ${{ toJSON(needs) }}
+      selected_count: ${{ needs.changed-stacks.outputs.count }}
+      changes_job: changed-stacks
+      may_skip: |
+        changed-stacks-plan
+        changed-stacks-apply
+      not_this_event: ${{ github.event_name == 'pull_request' && 'changed-stacks-apply' || 'changed-stacks-plan' }}

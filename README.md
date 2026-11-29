@@ -173,6 +173,108 @@ directory doesn't load the module. The root is still initialised, for the tests.
 > runnable on a PR from anyone. A `run` block reaching a real provider will fail, and that failure is
 > correct: it needs `mock_provider`, not secrets.
 
+## `tf-changed-stacks.yml` + `tf-stacks-gate.yml`: plan only the stacks a change can affect (D-30)
+
+A repo with many Terraform stacks shouldn't plan every one on every PR. One fitbooks-io/infra PR ran 77 jobs, about 43 billed minutes.
+
+**Which stacks a change selects:**
+- **A stack** is a directory matching `stack_globs` (e.g. `terraform/*/*`; `*` stays inside one path segment, `**` spans them) that holds a `*.tf` file.
+- **It is selected** when a changed file is in its own directory, or in a **local module it consumes, transitively**. The selector reads each `source = "./…"` / `"../…"`, so there is no map to keep up to date. A registry or git module is pinned in the stack, so a bump is a change to the stack.
+- **Every stack is selected** when:
+  - a file matches `run_all_globs` (by default, any workflow file and any `.terraform.lock.hcl`);
+  - the diff is empty;
+  - no diff can be computed (a new branch, a force-push, `workflow_dispatch`).
+- **A PR is diffed from its merge base,** so commits that landed on `main` after the branch are not the PR's change.
+- **A module `source` that leaves the repository** stops the selector.
+
+**The caller:** plan on PRs and apply on pushes, in one workflow, with one gate.
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A PR cancels its OWN older runs. A push is its own group here (never cancelled or replaced at the WORKFLOW level),
+# and its applies are serialized PER STACK below.
+concurrency:
+  group: terraform-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    uses: sbe-devops/tf-workflows/.github/workflows/tf-changed-stacks.yml@vX.Y.Z
+    with:
+      stack_globs: |
+        terraform/*/*
+
+  plan:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    permissions: { id-token: write, contents: read, pull-requests: write }
+    uses: sbe-devops/tf-workflows/.github/workflows/tf-plan.yml@vX.Y.Z
+    with:
+      working_directory: ${{ matrix.stack }}
+      # role_arn, … as today
+
+  apply:
+    needs: changes
+    if: github.event_name == 'push' && needs.changes.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    # ONE apply per stack at a time, never cancelled. A newer PENDING apply of the same stack may replace an older
+    # pending one: that is safe, because a newer push that has a job for this stack touched it, and its tree holds
+    # the older change too (main is linear).
+    concurrency:
+      group: tf-apply-${{ github.repository }}-${{ matrix.stack }}
+      cancel-in-progress: false
+    permissions: { id-token: write, contents: read }
+    uses: sbe-devops/tf-workflows/.github/workflows/tf-apply.yml@vX.Y.Z
+    with:
+      working_directory: ${{ matrix.stack }}
+      # The older run stands down if a newer commit on main touches this stack (it would otherwise revert it).
+      superseded_paths: ${{ matrix.paths }}
+      # role_arn, … as today
+
+  # The ONE required check. GitHub counts a SKIPPED job as passing, so the gate reads every result itself.
+  gate:
+    needs: [changes, plan, apply]
+    if: always()
+    uses: sbe-devops/tf-workflows/.github/workflows/tf-stacks-gate.yml@vX.Y.Z
+    with:
+      results: ${{ toJSON(needs) }}
+      selected_count: ${{ needs.changes.outputs.count }}
+      may_skip: |
+        plan
+        apply
+      not_this_event: ${{ github.event_name == 'pull_request' && 'apply' || 'plan' }}
+```
+
+**Why applies stay in order:** two applies of one stack never overlap (the per-stack group). A newer run that reaches a stack first doesn't get reverted, because the older run's `superseded_paths` check sees the newer commit on main touching the stack's closure and **skips**, saying so. A commit that isn't on the default branch is refused.
+- **Never re-run an older apply by hand:** it would stand down anyway. To re-apply, re-run the **newest** run that touched the stack.
+- Two overlapping applies of *different* stacks are fine.
+- **A newer commit that skips CI** (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`) and touches the stack makes the older apply **fail loudly** rather than stand down. Its own run never applies the stack, so standing down would leave it unapplied, and applying the older tree would apply a stale one. Apply it from a run at the newest commit.
+- **A composite action under `.github/actions/`** is a run-all file: it's checked before `ignore_globs`, so `.github/**` never swallows it.
+
+**The gate:**
+- **On a PR,** `apply` may be skipped (`not_this_event`), and `plan` may be skipped only if nothing was selected.
+- **On a push,** the same rules apply with `plan` and `apply` swapped.
+- **A job named in `may_skip` or `not_this_event`, or `changes`, that is missing from the gate's `needs`** refuses the gate.
+
+**Remove any per-stack `paths:` filter:** the selector replaces it. A `paths:` filter skips the whole workflow, and with it the gate, which then never reports.
+
+**Not parsed:** `*.tf.json` module sources and computed paths. A change to a file the selector can't attribute to a stack, and that isn't in `ignore_globs`, **selects ALL** (the fail-safe), so those still run.
+
+**Tests:**
+- `tests/changed-stacks.sh` runs 40 cases against a fixture git repo.
+- `tests/apply-superseded.sh` runs 5 cases of the apply's superseded check.
+- `tests/mutate-changed-stacks.sh` runs 24 mutants.
+- `ci.yml` calls both workflows live on the fixture modules.
+
 ## Usage
 
 ### Calling `tf-plan.yml`
