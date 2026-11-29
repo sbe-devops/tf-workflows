@@ -197,6 +197,9 @@ on:
 
 # A PR cancels its OWN older runs. A push is its own group here (never cancelled or replaced at the WORKFLOW level),
 # and its applies are serialized PER STACK below.
+# ⚠️ Do NOT add `queue: max` to THIS block: GitHub rejects `queue` together with `cancel-in-progress` (FB measured
+#    it, CE-2026-11-29-05), and this block needs the cancel for PRs. Two plans of one stack can therefore run at
+#    once; they meet at the state lock, where tf-plan's `lock_timeout` (default 5m) makes the second one wait.
 concurrency:
   group: terraform-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -232,6 +235,8 @@ jobs:
     concurrency:
       group: tf-apply-${{ github.repository }}-${{ matrix.stack }}
       cancel-in-progress: false
+      # Optional: `queue: max` HERE (and only here, where there is no cancel) keeps every pending apply instead
+      # of letting a newer one replace an older one.
     permissions: { id-token: write, contents: read }
     uses: sbe-devops/tf-workflows/.github/workflows/tf-apply.yml@vX.Y.Z
     with:
@@ -426,11 +431,13 @@ difference between a list a reviewer approved and a list the dispatcher wrote.*
 | `tf-plan.yml` | `role_arn` | `string` | yes | — | IAM role ARN to assume — must be the planner role |
 | `tf-plan.yml` | `aws_region` | `string` | no | `us-east-1` | AWS region passed to `aws-actions/configure-aws-credentials` |
 | `tf-plan.yml` | `terraform_version` | `string` | no | `latest` | Terraform version for `hashicorp/setup-terraform` |
+| `tf-plan.yml` | `lock_timeout` | `string` | no | `5m` | How long `terraform plan` waits for the state lock (`-lock-timeout`); `<n>s`, `<n>m` or `<n>h`, anything else fails before terraform runs |
 | `tf-plan.yml` | `tflint_version` | `string` | no | `latest` | TFLint version for `terraform-linters/setup-tflint` |
 | `tf-apply.yml` | `working_directory` | `string` | yes | — | Path to the Terraform root module (relative to the repo root) |
 | `tf-apply.yml` | `role_arn` | `string` | yes | — | IAM role ARN to assume — must be the enforcer role |
 | `tf-apply.yml` | `aws_region` | `string` | no | `us-east-1` | AWS region passed to `aws-actions/configure-aws-credentials` |
 | `tf-apply.yml` | `terraform_version` | `string` | no | `latest` | Terraform version for `hashicorp/setup-terraform` |
+| `tf-apply.yml` | `lock_timeout` | `string` | no | `5m` | How long `terraform apply` waits for the state lock (`-lock-timeout`); `<n>s`, `<n>m` or `<n>h`, anything else fails before terraform runs |
 | `tf-plan.yml` | `environment` | `string` | no | `""` | GitHub Environment to run the job in. **Required to satisfy ADR-0046 Amendment 4** — see below. Empty means no environment and no `environment` claim |
 | `tf-apply.yml` | `environment` | `string` | no | `""` | GitHub Environment to run the job in. **Required to satisfy ADR-0046 Amendment 4** — see below. Empty means no environment and no `environment` claim |
 
@@ -439,6 +446,7 @@ difference between a list a reviewer approved and a list the dispatcher wrote.*
 | `tf-destroy.yml` | `role_arn` | `string` | **yes** | — | IAM role ARN to assume — must be the enforcer role |
 | `tf-destroy.yml` | `aws_region` | `string` | no | `us-east-1` | AWS region passed to `aws-actions/configure-aws-credentials` |
 | `tf-destroy.yml` | `terraform_version` | `string` | no | `latest` | Terraform version for `hashicorp/setup-terraform` |
+| `tf-destroy.yml` | `lock_timeout` | `string` | no | `5m` | How long `terraform plan -destroy` / `apply` waits for the state lock (`-lock-timeout`); `<n>s`, `<n>m` or `<n>h`, anything else fails before terraform runs |
 | `tf-destroy.yml` | `environment` | `string` | no | `""` | GitHub Environment for the destroy job, for a required-reviewer gate. **Declared here because `environment:` is not valid on a `uses:` job.** Empty means no environment and **no gate** |
 | `tf-destroy.yml` | `app_id` | `string` | no | `""` | GitHub App ID for reading private `sbe-devops` module repos. Pass via `with:` using `vars.SBE_DEVOPS_APP_ID` |
 | `tf-module-ci.yml` | `working_directory` | `string` | yes | — | Path to the module (relative to the repo root) |

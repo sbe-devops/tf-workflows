@@ -62,6 +62,9 @@ jobs:
         run: tests/no-expr-in-run.sh --self-test
       - name: tests/no-expr-in-run.sh
         run: tests/no-expr-in-run.sh
+      # G8/G9: no terraform call can prompt; every plan/apply waits for the lock (and each rule is load-bearing).
+      - name: tests/terraform-flags.sh --mutants
+        run: tests/terraform-flags.sh --mutants
 
       # tf-module-ci.yml's validate_directory (tf-aws-static-site, 2026-11-02): only
       # validate and its own init move (the root stays initialised for the tests), the

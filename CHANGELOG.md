@@ -8,6 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ## [Unreleased]
 
+### Fixed
+
+- **`lock_timeout` on `tf-plan`, `tf-apply` and `tf-destroy` (default `5m`): a plan or apply waits for the state lock instead of failing on it** (G9, FB CE-2026-11-29-14).
+  - Since v0.14.0, PR plans no longer queue, so two plans of one stack meet at the lock.
+  - The value must be `<n>s`, `<n>m` or `<n>h`; anything else fails before terraform runs.
+- **`tests/terraform-flags.sh`**: every `init`/`plan`/`apply`/`destroy` keeps `-input=false`, the workflow env keeps `TF_INPUT=0`, and every plan/apply keeps a validated `-lock-timeout`. 7 mutants, including "the checker crashes", which must fail rather than pass.
+  - **G8 (a plan that PROMPTED and hung ~7 min holding the prod lock) was `tf-plan.yml@v0.9.1`.** That version has no `-input=false` and no `TF_INPUT`. Both landed in **v0.10.1** (`6e9ab7e`). This test keeps them.
+- **README (G6):** don't add `queue: max` to the workflow-level block, because GitHub rejects it together with `cancel-in-progress`. It's optional on the per-stack apply group.
+
 ### Added
 
 - **`tf-changed-stacks.yml` and `tf-stacks-gate.yml`: plan only the stacks a change can affect (D-30).**

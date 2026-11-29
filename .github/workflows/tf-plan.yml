@@ -21,6 +21,14 @@ on:
         required: false
         type: string
         default: "latest"
+      lock_timeout:
+        description: >-
+          How long terraform waits for the state lock before failing (terraform -lock-timeout), e.g. 5m.
+          0s fails at once. Since v0.14.0 a PR plan no longer queues behind another plan of the same
+          stack, so without a wait the second one fails on the lock.
+        required: false
+        type: string
+        default: "5m"
       tflint_version:
         description: "TFLint version"
         required: false
@@ -263,7 +271,11 @@ jobs:
 
       - name: Terraform Plan
         id: plan
-        run: terraform plan -input=false -no-color -out=tfplan
+        env:
+          LOCK_TIMEOUT: ${{ inputs.lock_timeout }}
+        run: |
+          [[ "$LOCK_TIMEOUT" =~ ^[0-9]{1,5}(s|m|h)$ ]] || { echo "::error::lock_timeout '$LOCK_TIMEOUT' is not <n>s, <n>m or <n>h"; exit 1; }
+          terraform plan -input=false -lock-timeout="$LOCK_TIMEOUT" -no-color -out=tfplan
         working-directory: ${{ inputs.working_directory }}
         continue-on-error: true
 

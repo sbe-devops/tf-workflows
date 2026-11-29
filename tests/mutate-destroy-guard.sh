@@ -162,7 +162,7 @@ mutate "M12 · the allow-list becomes optional" \
   "an allow-list a caller can omit is not a control"
 
 mutate "M13 · the saved plan is discarded and the destroy is re-evaluated" \
-  's|terraform apply -input=false destroy.tfplan|terraform destroy -input=false -auto-approve|' \
+  's|terraform apply -input=false -lock-timeout="$LOCK_TIMEOUT" destroy.tfplan|terraform destroy -input=false -auto-approve|' \
   "the uploaded artifact must be what actually ran"
 
 # ── M15–M19 attack the two guards added in r2 ───────────────────────────────────────────
@@ -210,7 +210,7 @@ mutate_prog "M23 · if: always() on the APPLY step" \
 
 mutate_prog "M24 · the plan command swallows its own exit code" \
   "|| true makes the step succeed on a refused plan, so prevent_destroy stops the plan and nothing stops the apply" \
-  perl -0pi -e 's/(run: terraform plan -destroy -input=false -no-color -out=destroy\.tfplan)/$1 || true/'
+  perl -0pi -e 's/(terraform plan -destroy -input=false -lock-timeout="\$LOCK_TIMEOUT" -no-color -out=destroy\.tfplan)/$1 || true/'
 
 # PROOF r3: both of these are actionlint-valid and PyYAML puts the key ON the
 # step, so an extractor that stops at a blank or a comment never sees them.
@@ -227,13 +227,13 @@ mutate_prog "M26 · a step-indented COMMENT, then if: always() on the apply step
 # ordered step-list pin can see it.
 mutate_prog "M27 · a SECOND apply step is appended" \
   'two pinned blocks do not stop a third step being added' \
-  perl -0pi -e 's/(        run: terraform apply -input=false destroy\.tfplan\n        working-directory: \$\{\{ inputs\.working_directory \}\}\n)/$1\n      - name: Terraform Apply again, whatever happened\n        if: always()\n        run: terraform apply -input=false destroy.tfplan\n        working-directory: \$\{\{ inputs.working_directory \}\}\n/'
+  perl -0pi -e 's/(          terraform apply -input=false -lock-timeout="\$LOCK_TIMEOUT" destroy\.tfplan\n        working-directory: \$\{\{ inputs\.working_directory \}\}\n)/$1\n      - name: Terraform Apply again, whatever happened\n        if: always()\n        run: terraform apply -input=false destroy.tfplan\n        working-directory: \$\{\{ inputs.working_directory \}\}\n/'
 
 # 🔴 PROOF r1 on #9: a step needs NEITHER `name:` nor `uses:`. This one is a
 # valid, nameless apply that the first step-list regex could not see at all.
 mutate_prog "M28 · a NAMELESS apply step is appended" \
   'a YAML step needs no name, so a list pin that only matches name:/uses: has a hole' \
-  perl -0pi -e 's/(        run: terraform apply -input=false destroy\.tfplan\n        working-directory: \$\{\{ inputs\.working_directory \}\}\n)/$1\n      - run: terraform apply -input=false destroy.tfplan\n        if: always()\n        working-directory: \$\{\{ inputs.working_directory \}\}\n/'
+  perl -0pi -e 's/(          terraform apply -input=false -lock-timeout="\$LOCK_TIMEOUT" destroy\.tfplan\n        working-directory: \$\{\{ inputs\.working_directory \}\}\n)/$1\n      - run: terraform apply -input=false destroy.tfplan\n        if: always()\n        working-directory: \$\{\{ inputs.working_directory \}\}\n/'
 
 mutate_prog "M14 · checkout is hoisted above the guard" \
   "a refused run must never reach a checkout or a credential" \
