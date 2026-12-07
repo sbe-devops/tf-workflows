@@ -291,7 +291,7 @@ fi
 
 # The guard must run before anything that costs a credential or a checkout.
 guard_line="$(grep -n 'Refuse a working_directory' "$workflow" | head -1 | cut -d: -f1)"
-for after in 'uses: actions/checkout@v4' 'Configure AWS credentials' 'Terraform Init'; do
+for after in 'uses: actions/checkout@' 'Configure AWS credentials' 'Terraform Init'; do
   line="$(grep -n -- "$after" "$workflow" | head -1 | cut -d: -f1)"
   if [ -n "$guard_line" ] && [ -n "$line" ] && [ "$guard_line" -lt "$line" ]; then
     printf '✅ ordered  the guard precedes "%s"\n' "$after"
@@ -379,9 +379,9 @@ assert_step_list() {
 }
 
 assert_step_list 'name: Refuse a working_directory that is not on the caller'"'"'s allow-list
-uses: actions/checkout@v4
+uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 name: Configure AWS credentials
-uses: hashicorp/setup-terraform@v3
+uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
 name: Generate token for private modules
 name: Configure git credentials for private modules
 name: Terraform Init
