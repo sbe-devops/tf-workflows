@@ -8,6 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ## [Unreleased]
 
+### Changed
+
+- **Every action now runs on Node.js 24** (no more "Node.js 20 is deprecated" annotations), each SHA-pinned with its version comment:
+  - `actions/checkout` v4 → v7.0.1; `actions/upload-artifact` v4 → v7.0.2; `actions/github-script` v7 → v9.0.0; `actions/create-github-app-token` v1 → v3.4.0;
+  - `aws-actions/configure-aws-credentials` v4 → v6.3.2; `hashicorp/setup-terraform` v3 → v4.0.1; `terraform-linters/setup-tflint` v4 → v6.3.2.
+  - **Breaking changes checked, none hit:** app-token v2 dropped the underscore inputs (we already pass `app-id`/`private-key`); github-script v9 breaks `require('@actions/github')`/`getOctokit` redeclaration (our scripts use neither); configure-aws v5 validates booleans (we pass none); setup-tflint v5 treats exit 2 as failure only in its wrapper (off by default, unused); checkout v6 keeps persisted credentials in a separate file (`git fetch` in `tf-apply` still works through it); checkout v7 refuses fork-PR checkouts under `pull_request_target`/`workflow_run` (no caller of ours uses those events).
+  - **Not changed:** app-token v3 marks `app-id` deprecated in favour of `client-id`, which is a different value (the App's Client ID). Switching it changes what callers pass, so it's a separate, `minor/` decision.
+- `tests/destroy-guard.sh` pins the new step lines.
+
 ### Fixed
 
 - **`lock_timeout` on `tf-plan`, `tf-apply` and `tf-destroy` (default `5m`): a plan or apply waits for the state lock instead of failing on it** (G9, FB CE-2026-11-29-14).
