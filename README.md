@@ -18,7 +18,7 @@ Runs on pull requests. Performs the following steps in order:
 4. Runs `terraform fmt -check -recursive` (non-blocking; result reported in PR comment)
 5. Installs and runs TFLint (non-blocking; result reported)
 6. Runs a Checkov scan via `bridgecrewio/checkov-action` with `soft_fail: true` (non-blocking; result reported)
-7. If `app_id` is provided, generates a short-lived GitHub App token and configures git credentials for private `sbe-devops` Terraform module repos
+7. If `client_id` (or `app_id`) is provided, generates a short-lived GitHub App token and configures git credentials for private `sbe-devops` Terraform module repos
 8. Runs `terraform init -upgrade` then `terraform validate`
 9. Runs `terraform plan -out=tfplan`
 10. Posts a summary table (format / TFLint / validate / plan outcomes) as a PR comment
@@ -34,7 +34,7 @@ Runs on merge to `main` (lower environments) or `workflow_dispatch` (production)
 2. Exchanges OIDC token for short-lived AWS credentials via the IAM enforcer role
 3. Installs the requested Terraform version
 4. Runs `terraform fmt -check -recursive` (blocking — apply is gated on clean formatting)
-5. If `app_id` is provided, generates a GitHub App token and configures private module access
+5. If `client_id` (or `app_id`) is provided, generates a GitHub App token and configures private module access
 6. Runs `terraform init -upgrade`
 7. Runs `terraform apply -auto-approve`
 
@@ -50,7 +50,7 @@ rather than a laptop holding credentials. Steps:
 2. Checks out the calling repo
 3. Exchanges OIDC for short-lived AWS credentials via the IAM enforcer role
 4. Installs the requested Terraform version
-5. If `app_id` is provided, generates a GitHub App token and configures private module access
+5. If `client_id` (or `app_id`) is provided, generates a GitHub App token and configures private module access
 6. Runs `terraform init -upgrade`
 7. Runs `terraform plan -destroy -out=destroy.tfplan`
 8. Uploads **both** the binary plan and its `terraform show` rendering as a 90-day artifact
@@ -399,7 +399,7 @@ jobs:
       role_arn: arn:aws:iam::123456789012:role/your-project-terraform-enforcer
       aws_region: us-east-1
       terraform_version: "1.9.0"
-      app_id: ${{ vars.SBE_DEVOPS_APP_ID }}
+      client_id: ${{ vars.SBE_DEVOPS_APP_CLIENT_ID }}
     secrets:
       app_private_key: ${{ secrets.SBE_DEVOPS_APP_PRIVATE_KEY }}
 ```
@@ -448,7 +448,10 @@ difference between a list a reviewer approved and a list the dispatcher wrote.*
 | `tf-destroy.yml` | `terraform_version` | `string` | no | `latest` | Terraform version for `hashicorp/setup-terraform` |
 | `tf-destroy.yml` | `lock_timeout` | `string` | no | `5m` | How long `terraform plan -destroy` / `apply` waits for the state lock (`-lock-timeout`); `<n>s`, `<n>m` or `<n>h`, anything else fails before terraform runs |
 | `tf-destroy.yml` | `environment` | `string` | no | `""` | GitHub Environment for the destroy job, for a required-reviewer gate. **Declared here because `environment:` is not valid on a `uses:` job.** Empty means no environment and **no gate** |
-| `tf-destroy.yml` | `app_id` | `string` | no | `""` | GitHub App ID for reading private `sbe-devops` module repos. Pass via `with:` using `vars.SBE_DEVOPS_APP_ID` |
+| `tf-destroy.yml` | `app_id` | `string` | no | `""` | GitHub App ID for reading private `sbe-devops` module repos. Still accepted; prefer `client_id`. Never both |
+| `tf-plan.yml` | `client_id` | `string` | no | `""` | **Preferred.** The App's **Client ID** (`Iv…`, from its settings page; not a secret) for reading private `sbe-devops` module repos. Pass via `with:` using `vars.SBE_DEVOPS_APP_CLIENT_ID`. Set exactly one of `app_id` / `client_id` |
+| `tf-apply.yml` | `client_id` | `string` | no | `""` | **Preferred.** The App's **Client ID** (`Iv…`, from its settings page; not a secret) for reading private `sbe-devops` module repos. Pass via `with:` using `vars.SBE_DEVOPS_APP_CLIENT_ID`. Set exactly one of `app_id` / `client_id` |
+| `tf-destroy.yml` | `client_id` | `string` | no | `""` | **Preferred.** The App's **Client ID** (`Iv…`, from its settings page; not a secret) for reading private `sbe-devops` module repos. Pass via `with:` using `vars.SBE_DEVOPS_APP_CLIENT_ID`. Set exactly one of `app_id` / `client_id` |
 | `tf-module-ci.yml` | `working_directory` | `string` | yes | — | Path to the module (relative to the repo root) |
 | `tf-module-ci.yml` | `validate_directory` | `string` | no | `.` | Where `validate` runs, with its own `init`, relative to `working_directory`. For a module with provider aliases, an example that calls it (e.g. `examples/basic`) |
 | `tf-module-ci.yml` | `terraform_version` | `string` | no | `latest` | Terraform version for `hashicorp/setup-terraform` |
@@ -525,7 +528,14 @@ with: { environment: tst,      role_arn: …terraform-enforcer }
 > `v0.8.1` contract those examples pin.** *Callers on `v0.9.0` or later pass `app_id` under `with:` —
 > `tf-destroy.yml` has never accepted it as a secret, which is why it has no row here.*
 
-Both secrets are optional but coupled — if `app_id` is present the workflow generates a short-lived token and configures git credentials; if absent the private-module steps are skipped entirely.
+Both secrets are optional but coupled — if `client_id` or `app_id` is present the workflow generates a short-lived token and configures git credentials; if absent the private-module steps are skipped entirely.
+
+> 🔑 **`client_id` or `app_id`: exactly one, or neither.** *`actions/create-github-app-token` v3 deprecated
+> its `app-id` input in favour of `client-id`. These workflows always send the one `client-id` key, set to
+> `client_id || app_id`, because the action reads both into the same value (`lib/main.js:21`) and the runner
+> would warn on `app-id` even when it's empty. So **`app_id` callers keep working with no warning and no
+> change**. `client_id` is the forward path. Setting both, or a `client_id` that isn't `Iv…` (e.g. the numeric
+> App ID), fails before any credential is requested.*
 
 Store the values in the project repo as `SBE_DEVOPS_APP_ID` and `SBE_DEVOPS_APP_PRIVATE_KEY` and pass them through as shown in the usage examples. Do not generate the token in the calling workflow and pass it as a pre-built value — GitHub redacts masked secrets before they leave a job, so the token arrives empty in the reusable workflow.
 
