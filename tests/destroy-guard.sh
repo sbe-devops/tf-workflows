@@ -380,6 +380,7 @@ assert_step_list() {
 
 assert_step_list 'name: Refuse a working_directory that is not on the caller'"'"'s allow-list
 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+name: Refuse app_id and client_id together
 name: Configure AWS credentials
 uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
 name: Generate token for private modules
