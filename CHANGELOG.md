@@ -28,6 +28,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ### Added
 
+- **`client_id` input on `tf-plan`, `tf-apply` and `tf-destroy`: the App's Client ID (`Iv…`), preferred over `app_id`** (ORCA 12-07). Non-breaking: `app_id` still works.
+  - The token step always sends one `client-id` key, set to `client_id || app_id`. `create-github-app-token` v3 reads `client-id || app-id` into the same value (`lib/main.js:21`), and the runner warns on a deprecated key whenever it's present in `with:`, even empty (`actions/runner` `ActionRunner.cs:192`). **So `app_id` callers now get no deprecation warning and need no change.**
+  - **Both set, or a `client_id` that isn't `Iv…`, fails before any credential step** (`Refuse app_id and client_id together`).
+  - **`tests/app-client-id.sh`:** 40 cases, running the refusal step's own bytes from each workflow. **`tests/mutate-app-client-id.sh`:** 6 mutants, all killed; a mutant whose anchor misses fails as a harness defect. Both run in `ci.yml`. `tests/destroy-guard.sh` pins the new step.
+
 - **`tf-changed-stacks.yml` and `tf-stacks-gate.yml`: plan only the stacks a change can affect (D-30).**
   - **The selector:** a stack's own dir, or a local module it consumes (transitively), selects it. A workflow or lockfile change, an empty diff, or no computable diff selects ALL. A PR is diffed from its merge base.
   - **The gate** reads `toJSON(needs)` explicitly: a skipped plan passes only when nothing was selected.

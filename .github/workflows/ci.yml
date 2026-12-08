@@ -101,6 +101,14 @@ jobs:
       - name: PyYAML for the changed-stacks tests
         run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user 'pyyaml==6.0.2'
 
+      # app_id / client_id: runs the refusal step's own bytes from tf-plan, tf-apply and tf-destroy, and
+      # pins the token step to one `client-id` key (never the deprecated `app-id`). Reads with PyYAML.
+      - name: tests/app-client-id.sh
+        run: tests/app-client-id.sh
+
+      - name: tests/mutate-app-client-id.sh
+        run: tests/mutate-app-client-id.sh
+
       - name: tests/changed-stacks.sh
         run: tests/changed-stacks.sh
 

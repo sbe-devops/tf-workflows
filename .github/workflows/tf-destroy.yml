@@ -53,7 +53,12 @@ on:
         type: string
         default: ""
       app_id:
-        description: "GitHub App ID for reading private sbe-devops Terraform module repos. Pass via 'with:' using vars.SBE_DEVOPS_APP_ID."
+        description: "GitHub App ID for reading private sbe-devops Terraform module repos. Still accepted; prefer client_id (the App's Client ID). Set exactly one of app_id / client_id, never both."
+        required: false
+        type: string
+        default: ""
+      client_id:
+        description: "GitHub App Client ID (Iv…, from the App's settings page; not a secret) for reading private sbe-devops Terraform module repos. Preferred over app_id. Pass via 'with:' using vars.SBE_DEVOPS_APP_CLIENT_ID. Set exactly one of app_id / client_id, never both."
         required: false
         type: string
         default: ""
@@ -99,6 +104,7 @@ jobs:
       contents: read
     env:
       APP_ID: ${{ inputs.app_id }}
+      CLIENT_ID: ${{ inputs.client_id }}
 
     steps:
       # ──────────────────────────────────────────────────────────────────────────────────
@@ -209,6 +215,20 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # app_id or client_id names the module-reading App: exactly one, or neither (public modules only).
+      # Refused BEFORE any credential step, so a misconfigured caller holds nothing.
+      - name: Refuse app_id and client_id together
+        run: |
+          set -euo pipefail
+          if [ -n "${APP_ID:-}" ] && [ -n "${CLIENT_ID:-}" ]; then
+            echo "::error title=app_id and client_id::set exactly one of app_id / client_id (prefer client_id), not both"
+            exit 1
+          fi
+          if [ -n "${CLIENT_ID:-}" ] && ! [[ "$CLIENT_ID" =~ ^Iv[0-9A-Za-z.]+$ ]]; then
+            echo "::error title=client_id::client_id must be the App's Client ID (Iv…), not its numeric App ID; a numeric ID goes in app_id"
+            exit 1
+          fi
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
@@ -225,10 +245,14 @@ jobs:
 
       - name: Generate token for private modules
         id: module-token
-        if: env.APP_ID != ''
+        if: (env.APP_ID != '' || env.CLIENT_ID != '')
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ inputs.app_id }}
+          # ONE key, never `app-id`: v3 marks `app-id` deprecated, and the runner warns whenever the key
+          # is present in `with:`, even empty (actions/runner ActionRunner.cs). The action reads
+          # `client-id || app-id` into the same value (lib/main.js:21), so a numeric App ID here
+          # takes the exact path `app-id` took.
+          client-id: ${{ inputs.client_id || inputs.app_id }}
           private-key: ${{ secrets.app_private_key }}
           owner: sbe-devops
 
