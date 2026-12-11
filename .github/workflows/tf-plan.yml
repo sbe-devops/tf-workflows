@@ -49,6 +49,19 @@ on:
         required: false
         type: string
         default: ""
+      policy_dir:
+        description: >-
+          Opt-in. A directory of Rego policies in the caller's checkout (relative to the repository root,
+          e.g. policy/terraform). When set, the plan is checked with conftest (every package, so
+          --all-namespaces) inside this job, and a deny or violation fails the job. NOTHING FROM THE PLAN
+          LEAVES THE JOB: the log, the step summary and the PR comment show only pass/fail, counts and the
+          failing rules' names (package and rule), never a deny or warn message (a message can quote plan
+          values), never print() output, and no artifact. The plan JSON is deleted when the step ends.
+          Fails closed: a bad path, no .rego files, a policy that doesn't load, no deny/warn/violation rule
+          at all, or a conftest error fails the job. To read the messages, run conftest on your own machine.
+        required: false
+        type: string
+        default: ""
     secrets:
       app_private_key:
         description: "GitHub App private key for reading private sbe-devops Terraform module repos."
@@ -303,6 +316,102 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         continue-on-error: true
 
+      # ── policy_dir: conftest on the plan, and NOTHING FROM THE PLAN LEAVES THE JOB ────────────────────
+      # CE-2026-12-11-05..08 (FB). The plan JSON carries every value in clear (sensitive ones included), so:
+      #  - it is written by the REAL terraform binary (setup-terraform's wrapper echoes stdout to the log and
+      #    into a step output), into a fresh dir under RUNNER_TEMP, and removed when this step ends;
+      #  - conftest runs from its image by DIGEST (v0.71.1), with --network none (so http.send can't carry
+      #    anything out), the plan and the policies mounted read-only, and --show-builtin-errors: without it a
+      #    failing builtin (http.send here) leaves its rule undefined and the check PASSES (measured);
+      #    with it, the run fails, and its error (which quotes the URL, value and all) stays unread;
+      #  - its stdout (the JSON results) goes to a file and only pass/fail, counts and rule NAMES are read
+      #    out of it: a rule's name is conftest's own `data.<package>.<rule>` path, which the policy cannot
+      #    set (measured on v0.71.1: a returned `query` key is overwritten), and it is held to Rego's
+      #    identifier grammar here too. Messages and metadata are never read; stderr is never shown (an
+      #    evaluation error can quote input); print() output is not in either (measured).
+      # Fails closed: every error path exits non-zero. tests/policy-dir.sh runs these bytes, with a policy
+      # that tries to leak a value every way it can.
+      - name: Policy check (policy_dir)
+        id: policy
+        if: inputs.policy_dir != '' && steps.plan.outcome == 'success'
+        working-directory: ${{ inputs.working_directory }}
+        continue-on-error: true
+        env:
+          POLICY_DIR: ${{ inputs.policy_dir }}
+          CONFTEST_IMAGE: docker.io/openpolicyagent/conftest@sha256:0e77cdf7c1fcde035f3c579e4aaa6664ee2a8be5777eaa9af9f520cdd02280c0
+        run: |
+          set -uo pipefail
+          no()  { echo "::error title=policy_dir::$1"; echo "❌ policy_dir: $1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit 1; }
+          work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/policy.XXXXXX")" || no "no scratch directory"
+          trap 'rm -rf "$work"' EXIT
+          # The policy directory: one relative path inside the caller's checkout, holding .rego files.
+          [[ "$POLICY_DIR" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]] || no "policy_dir must be a relative path (letters, digits, _ . / -)"
+          case "/$POLICY_DIR/" in */../*|*/./*) no "policy_dir must not contain . or .. components" ;; esac
+          root="$(cd "${GITHUB_WORKSPACE:?}" && pwd -P)"
+          pol="$(cd "$root/$POLICY_DIR" 2>/dev/null && pwd -P)" || no "policy_dir '$POLICY_DIR' is not a directory in the checkout"
+          case "$pol/" in "$root"/*) ;; *) no "policy_dir '$POLICY_DIR' resolves outside the checkout" ;; esac
+          [ -n "$(find "$pol" -name '*.rego' -type f -print -quit)" ] || no "policy_dir '$POLICY_DIR' holds no .rego file"
+          # The plan as JSON, by the REAL binary, never the wrapper: nothing on stdout but the file.
+          tf="$(command -v terraform-bin || command -v terraform)" || no "no terraform binary"
+          # setup-terraform's wrapper is a node SCRIPT that copies stdout to the log and to a step output.
+          [ "$(head -c 2 "$tf")" != '#!' ] || no "terraform is a script, not the real binary: the setup-terraform wrapper would log the plan JSON"
+          "$tf" show -json tfplan > "$work/plan.json" 2>/dev/null || no "terraform show -json failed (its output is withheld)"
+          rc=0
+          docker run --rm --network none -v "$work:/in:ro" -v "$pol:/policy:ro" "$CONFTEST_IMAGE" \
+            test /in/plan.json -p /policy --all-namespaces --no-color --output json --show-builtin-errors \
+            > "$work/result.json" 2>/dev/null || rc=$?
+          rm -f "$work/plan.json"
+          python3 -I - "$work/result.json" "$rc" <<'PY'
+          import json, os, re, sys
+          summary = os.environ.get("GITHUB_STEP_SUMMARY") or os.devnull
+          def out(line):
+              print(line)
+              with open(summary, "a") as s:
+                  s.write(line + "\n")
+          def no(m):
+              print(f"::error title=policy_dir::{m}"); out(f"❌ policy_dir: {m}"); sys.exit(1)
+          rc = int(sys.argv[2])
+          try:
+              results = json.load(open(sys.argv[1]))
+          except (OSError, ValueError):
+              results = None
+          if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+              no(f"conftest did not run (exit {rc}): a policy that doesn't load, or an evaluation error. Its output is withheld, because it can quote plan values; run conftest on your own machine to read it")
+          if rc not in (0, 1):
+              no(f"conftest exited {rc}")
+          IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+          def rule(r, item):
+              """The failing rule's NAME, never its message: conftest's own data.<package>.<rule> path."""
+              q = item.get("metadata", {}).get("query") if isinstance(item, dict) and isinstance(item.get("metadata"), dict) else None
+              ns = r.get("namespace")
+              if isinstance(q, str) and isinstance(ns, str) and re.fullmatch(rf"{IDENT}(\.{IDENT})*", ns) \
+                      and re.fullmatch(rf"data\.{re.escape(ns)}\.(deny|violation|warn)(_[A-Za-z0-9_]*)?", q):
+                  return q[len("data."):]
+              return "(a rule whose name couldn't be read)"
+          fails, warns, passed = {}, {}, 0
+          for r in results:
+              n = r.get("successes", 0)
+              passed += n if isinstance(n, int) else 0
+              for key, into in (("failures", fails), ("warnings", warns)):
+                  items = r.get(key) or []
+                  if not isinstance(items, list):
+                      no("conftest's results are not in the shape expected")
+                  for item in items:
+                      name = rule(r, item)
+                      into[name] = into.get(name, 0) + 1
+          nf, nw = sum(fails.values()), sum(warns.values())
+          if passed + nf + nw == 0:
+              no("no deny, violation or warn rule was evaluated: a policy directory that checks nothing is not a pass")
+          if (nf > 0) != (rc == 1):
+              no(f"conftest exited {rc} with {nf} failure(s): its results can't be trusted")
+          out(f"policy_dir: {passed} passed, {nf} failed, {nw} warned (messages withheld: they can quote plan values)")
+          for name, n in sorted(fails.items()):
+              out(f"- ❌ {name}: {n}")
+          for name, n in sorted(warns.items()):
+              out(f"- ⚠️ {name}: {n}")
+          sys.exit(1 if nf else 0)
+          PY
+
       # The results comment is a REPORT, never the gate: the "Fail if …" steps below decide.
       # A GitHub API 5xx on createComment (seen 2026-11-12 on tf-aws-mcp-host#1: HTTP 500,
       # retries: 0) failed a job whose every check had passed. github-script retries 5xx
@@ -312,6 +421,9 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         if: github.event_name == 'pull_request'
         continue-on-error: true
+        env:
+          # Through env, never pasted into the script's source.
+          POLICY_DIR: ${{ inputs.policy_dir }}
         with:
           retries: 3
           script: |
@@ -319,6 +431,7 @@ jobs:
             const tflint   = '${{ steps.tflint.outcome }}';
             const validate = '${{ steps.validate.outcome }}';
             const plan     = '${{ steps.plan.outcome }}';
+            const policy   = '${{ steps.policy.outcome }}';
 
             const icon = (outcome) => outcome === 'success' ? '✅' : '❌';
 
@@ -331,6 +444,8 @@ jobs:
               `| TFLint   | ${icon(tflint)} \`${tflint}\` |`,
               `| Validate | ${icon(validate)} \`${validate}\` |`,
               `| Plan     | ${icon(plan)} \`${plan}\` |`,
+              // policy_dir: the outcome only; rule names are in the job's step summary, messages nowhere.
+              ...(process.env.POLICY_DIR ? [`| Policy   | ${icon(policy)} \`${policy || 'skipped'}\` |`] : []),
             ].join('\n');
 
             github.rest.issues.createComment({
@@ -342,4 +457,10 @@ jobs:
 
       - name: Fail if plan failed
         if: steps.plan.outcome == 'failure'
+        run: exit 1
+
+      # Not only `failure`: with policy_dir set, a policy check that was SKIPPED or cancelled checked
+      # nothing, and nothing checked is not a pass.
+      - name: Fail if the policy check did not pass
+        if: inputs.policy_dir != '' && steps.policy.outcome != 'success'
         run: exit 1
