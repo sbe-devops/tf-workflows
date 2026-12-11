@@ -57,7 +57,7 @@ REGO
   || bad "control" "the value is not in the plan JSON, so this run proves nothing"
 
 : > "$tmp/summary"
-(cd "$ws/stack" && POLICY_DIR=policy CONFTEST_IMAGE="$(cat "$tmp/image")" GITHUB_WORKSPACE="$ws" RUNNER_TEMP="$tmp/rt" \
+(cd "$ws/stack" && POLICY_DIR=policy CONFTEST_IMAGE="$(cat "$tmp/image")" CONFTEST_TIMEOUT=300 GITHUB_WORKSPACE="$ws" RUNNER_TEMP="$tmp/rt" \
    GITHUB_STEP_SUMMARY="$tmp/summary" bash "$tmp/step.sh") > "$tmp/out" 2>&1
 rc=$?
 echo "── the step's output ──"; cat "$tmp/out"; echo "── its summary ──"; cat "$tmp/summary"; echo "──"

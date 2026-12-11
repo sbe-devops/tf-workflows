@@ -33,8 +33,9 @@ s = [s for s in w["jobs"]["plan"]["steps"] if s.get("name") == "Policy check (po
 assert len(s) == 1, s
 open(sys.argv[2] + "/step.sh", "w").write(s[0]["run"])
 open(sys.argv[2] + "/image", "w").write(s[0]["env"]["CONFTEST_IMAGE"])
+open(sys.argv[2] + "/timeout", "w").write(s[0]["env"]["CONFTEST_TIMEOUT"])
 PY
-IMAGE="$(cat "$tmp/image")"
+IMAGE="$(cat "$tmp/image")" TIMEOUT="$(cat "$tmp/timeout")"
 DOCKER_DIR="$(dirname "$(command -v docker)")" || { echo "no docker"; exit 2; }
 
 # The compiled terraform stub: `show -json tfplan` prints $STUB_PLAN; with STUB_FAIL set it fails, printing that
@@ -106,7 +107,7 @@ run_case() {
   cp -R "$tmp/pol" "$c/ws/pol"; ln -s "$tmp" "$c/ws/outside"
   echo "binary plan" > "$c/ws/stack/tfplan"; : > "$c/summary"
   (cd "$c/ws/stack" && env PATH="$tfdir:$DOCKER_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
-      STUB_PLAN="$tmp/plan.json" POLICY_DIR="$pd" CONFTEST_IMAGE="${IMG:-$IMAGE}" GITHUB_WORKSPACE="$c/ws" \
+      STUB_PLAN="$tmp/plan.json" POLICY_DIR="$pd" CONFTEST_IMAGE="${IMG:-$IMAGE}" CONFTEST_TIMEOUT="$TIMEOUT" GITHUB_WORKSPACE="$c/ws" \
       RUNNER_TEMP="$c/rt" GITHUB_STEP_SUMMARY="$c/summary" "$@" bash "$tmp/step.sh") > "$c/out" 2>&1
   local rc=$?
   if grep -qF "$SECRET" "$c/out" "$c/summary"; then bad "$name" "🔴 THE PLAN VALUE LEAKED: $(grep -hF "$SECRET" "$c/out" "$c/summary" | head -2 | cut -c1-200)"; return; fi
@@ -193,6 +194,21 @@ run_case "P2 warnings alone don't fail the job" 0 "policy_dir: passed" pol/warno
 run_case "P3 every package is checked (--all-namespaces), violation_ rules count" 1 "- ❌ tf.guard.violation_db" pol/otherns
 run_case "P4 a nested policy_dir path" 0 "policy_dir: passed" pol/good/
 
+echo "── a hard limit on the conftest run (PROOF's 🟡 on #23) ──"
+# A policy that takes ~24 s (measured, a 30M-element comprehension); the limit here is 3 s.
+pol slow s.rego 'package main
+import rego.v1
+deny contains "slow" if {
+  n := count([x | some x in numbers.range(1, 30000000); x % 7 == 0])
+  n < 0
+}'
+t0=$(date +%s)
+run_case "T1 a policy that runs over the limit is stopped, and the step fails closed" 1 "conftest ran over 3s and was stopped" pol/slow "$tmp/bin" CONFTEST_TIMEOUT=3
+took=$(( $(date +%s) - t0 ))
+[ "$took" -lt 15 ] && ok "T1 it was stopped at the limit (${took}s, not the policy's ~24s)" || bad "T1 time" "took ${took}s"
+left="$(docker ps -q --filter "name=tf-plan-policy-" 2>/dev/null)"
+[ -z "$left" ] && ok "T1 no conftest container is left running after the stop" || { bad "T1 container" "still running: $left"; echo "$left" | xargs docker kill >/dev/null 2>&1; }
+run_case "T2 a limit that isn't a whole number of seconds is refused" 1 "is not a whole number of seconds" pol/good "$tmp/bin" CONFTEST_TIMEOUT=1m
 echo "── fails closed ──"
 run_case "F1 a policy that doesn't load" 1 "conftest did not run" pol/bad
 run_case "F2 a directory with no .rego file" 1 "holds no .rego file" pol/empty
@@ -221,7 +237,8 @@ g = [s for s in st if s.get("name") == "Fail if the policy check did not pass"]
 check(len(g) == 1 and g[0].get("if") == "inputs.policy_dir != '' && steps.policy.outcome != 'success'" and g[0].get("run") == "exit 1", "W4 the gate fails on anything but success (skipped and cancelled included)")
 check(re.fullmatch(r"docker\.io/openpolicyagent/conftest@sha256:[0-9a-f]{64}", p["env"]["CONFTEST_IMAGE"] or "") is not None, "W5 conftest by digest")
 r = p["run"]
-check('docker run --rm --network none -v "$work:/in:ro" -v "$pol:/policy:ro" "$CONFTEST_IMAGE"' in r, "W6 --network none, the plan and the policies read-only")
+check('docker run --rm --name "$name" --network none -v "$work:/in:ro" -v "$pol:/policy:ro" "$CONFTEST_IMAGE"' in r, "W6 --network none, the plan and the policies read-only, a named container")
+check(p["env"].get("CONFTEST_TIMEOUT") == "300" and 'docker kill "$name"' in r, "W12 a hard 300 s limit, enforced by killing the named container")
 check("--all-namespaces" in r and "--output json" in r and "--show-builtin-errors" in r and "--trace" not in r, "W7 every package, builtin errors fatal, JSON to a file, no trace")
 check(p["env"].get("POLICY_DIR") == "${{ inputs.policy_dir }}" and "${{" not in r, "W8 policy_dir reaches the script through env only")
 c = [s for s in st if s.get("name") == "Post Plan to PR"][0]
