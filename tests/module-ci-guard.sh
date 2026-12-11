@@ -53,8 +53,11 @@ trap 'rm -rf "$tmp"' EXIT
 # ── arm 1 · detection ───────────────────────────────────────────────────────────────────
 # run_detect <relative-file-paths…> → prints the found= line
 run_detect() {
-  local dir="$tmp/mod.$RANDOM"
-  mkdir -p "$dir"
+  # A NEW directory per case, by mktemp (never $tmp/mod.$RANDOM: main @ e9cf0ea failed "a near-miss name is not
+  # a test file" with found=true, because two cases drew the same $RANDOM and this case ran in a directory still
+  # holding an earlier case's tests/*.tftest.hcl; reproduced by leaving one there).
+  local dir
+  dir="$(mktemp -d "$tmp/mod.XXXXXX")"
   local f
   for f in "$@"; do
     mkdir -p "$dir/$(dirname "$f")"
@@ -90,7 +93,8 @@ detects "a near-miss name is not a test file"     false "tests/main.tftest.hcl.b
 # ── arm 2 · the zero-runs gate ──────────────────────────────────────────────────────────
 # run_runs <terraform-test-output>
 run_runs() {
-  local out="$tmp/tftest.$RANDOM.out"
+  local out
+  out="$(mktemp "$tmp/tftest.XXXXXX")"
   printf '%s\n' "$1" > "$out"
   TFTEST_OUT="$out" bash -c "$runs" 2>&1
 }
