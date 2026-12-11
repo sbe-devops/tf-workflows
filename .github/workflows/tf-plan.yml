@@ -53,10 +53,11 @@ on:
         description: >-
           Opt-in. A directory of Rego policies in the caller's checkout (relative to the repository root,
           e.g. policy/terraform). When set, the plan is checked with conftest (every package, so
-          --all-namespaces) inside this job, and a deny or violation fails the job. NOTHING FROM THE PLAN
-          LEAVES THE JOB: the log, the step summary and the PR comment show only pass/fail, counts and the
-          failing rules' names (package and rule), never a deny or warn message (a message can quote plan
-          values), never print() output, and no artifact. The plan JSON is deleted when the step ends.
+          --all-namespaces) inside this job, and a deny or violation fails the job. The log, the step
+          summary and the PR comment show only pass/fail and the SET of failing rules' names
+          (package.rule): never a message, a count or a warning (each can carry plan values), never print()
+          output, no artifact. The plan JSON is deleted when the step ends. The one residual is which
+          rules fired: one bit per rule per run, each rule visible in your own policy's diff.
           Fails closed: a bad path, no .rego files, a policy that doesn't load, no deny/warn/violation rule
           at all, or a conftest error fails the job. To read the messages, run conftest on your own machine.
         required: false
@@ -316,7 +317,7 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         continue-on-error: true
 
-      # ── policy_dir: conftest on the plan, and NOTHING FROM THE PLAN LEAVES THE JOB ────────────────────
+      # ── policy_dir: conftest on the plan; out of the job goes pass/fail and WHICH rules fired, nothing else ──
       # CE-2026-12-11-05..08 (FB). The plan JSON carries every value in clear (sensitive ones included), so:
       #  - it is written by the REAL terraform binary (setup-terraform's wrapper echoes stdout to the log and
       #    into a step output), into a fresh dir under RUNNER_TEMP, and removed when this step ends;
@@ -324,8 +325,8 @@ jobs:
       #    anything out), the plan and the policies mounted read-only, and --show-builtin-errors: without it a
       #    failing builtin (http.send here) leaves its rule undefined and the check PASSES (measured);
       #    with it, the run fails, and its error (which quotes the URL, value and all) stays unread;
-      #  - its stdout (the JSON results) goes to a file and only pass/fail, counts and rule NAMES are read
-      #    out of it: a rule's name is conftest's own `data.<package>.<rule>` path, which the policy cannot
+      #  - its stdout (the JSON results) goes to a file and only pass/fail and the SET of failing rule NAMES
+      #    are read out of it (no counts: PROOF decoded a value from per-rule counts): a rule's name is conftest's own `data.<package>.<rule>` path, which the policy cannot
       #    set (measured on v0.71.1: a returned `query` key is overwritten), and it is held to Rego's
       #    identifier grammar here too. Messages and metadata are never read; stderr is never shown (an
       #    evaluation error can quote input); print() output is not in either (measured).
@@ -388,7 +389,7 @@ jobs:
                       and re.fullmatch(rf"data\.{re.escape(ns)}\.(deny|violation|warn)(_[A-Za-z0-9_]*)?", q):
                   return q[len("data."):]
               return "(a rule whose name couldn't be read)"
-          fails, warns, passed = {}, {}, 0
+          fails, warns, passed = {}, {}, 0   # counted only for the checks below, NEVER output
           for r in results:
               n = r.get("successes", 0)
               passed += n if isinstance(n, int) else 0
@@ -404,11 +405,17 @@ jobs:
               no("no deny, violation or warn rule was evaluated: a policy directory that checks nothing is not a pass")
           if (nf > 0) != (rc == 1):
               no(f"conftest exited {rc} with {nf} failure(s): its results can't be trusted")
-          out(f"policy_dir: {passed} passed, {nf} failed, {nw} warned (messages withheld: they can quote plan values)")
-          for name, n in sorted(fails.items()):
-              out(f"- ❌ {name}: {n}")
-          for name, n in sorted(warns.items()):
-              out(f"- ⚠️ {name}: {n}")
+          # ONLY pass/fail and the SET of failing rule names (PROOF on 385dc9d: per-rule counts and the passed
+          # count carried a plan value out, decoded from the summary; ORCA's ruling). No counts, no warnings.
+          # The residual, stated in the README: which rules fired is one bit per rule per run, and every such
+          # rule is in the policy's own diff.
+          WITHHELD = "(messages, counts and warnings are withheld: they can carry plan values)"
+          if nf:
+              out(f"policy_dir: FAILED. The rules that fired {WITHHELD}:")
+              for name in sorted(fails):
+                  out(f"- ❌ {name}")
+          else:
+              out(f"policy_dir: passed {WITHHELD}")
           sys.exit(1 if nf else 0)
           PY
 

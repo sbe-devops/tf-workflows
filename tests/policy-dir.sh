@@ -119,11 +119,12 @@ run_case() {
 in_summary() { grep -qF -- "$1" "$last/summary"; }
 
 echo "── the leak policy: every channel, nothing gets out ──"
-run_case "L1 the leak policy fails the job, and the value is nowhere (message, print, metadata, query, warn)" 1 "policy_dir: 0 passed, 4 failed, 1 warned" pol/leak
+run_case "L1 the leak policy fails the job, and the value is nowhere (message, print, metadata, query, warn)" 1 "policy_dir: FAILED" pol/leak
 for r in main.deny main.deny_meta main.deny_query main.deny_nested; do
-  grep -qF -- "- ❌ $r: 1" "$last/out" && in_summary "- ❌ $r: 1" && ok "L1 the failing rule is named, in the log and the summary: $r" || bad "L1 rule name $r" "$(cat "$last/out")"
+  grep -qxF -- "- ❌ $r" "$last/out" && in_summary "- ❌ $r" && ok "L1 the failing rule is named, in the log and the summary: $r" || bad "L1 rule name $r" "$(cat "$last/out")"
 done
-grep -qF -- "- ⚠️ main.warn_value: 1" "$last/out" && ok "L1 the warning rule is named: main.warn_value" || bad "L1 warn name" "$(cat "$last/out")"
+printf '%s\n' "policy_dir: FAILED. The rules that fired (messages, counts and warnings are withheld: they can carry plan values):" "- ❌ main.deny" "- ❌ main.deny_meta" "- ❌ main.deny_nested" "- ❌ main.deny_query" > "$tmp/l1.want"
+cmp -s "$tmp/l1.want" "$last/summary" && ok "L1 the summary is EXACTLY pass/fail and the sorted set of failing rules (no count, no warning)" || bad "L1 exact summary" "$(diff "$tmp/l1.want" "$last/summary" | tr '\n' ' ')"
 ! grep -qF "PRINTED" "$last/out" && ok "L1 print() output is nowhere" || bad "L1 print" "$(grep PRINTED "$last/out")"
 ! grep -qE 'password is|"msg"|metadata' "$last/out" && ok "L1 no message or metadata text at all" || bad "L1 message text" "$(grep -E 'password is|msg|metadata' "$last/out" | head -2)"
 run_case "L2 http.send carrying the value: a builtin error fails the run, and its error (which quotes the URL) is withheld" 1 "conftest did not run" pol/http
@@ -151,12 +152,46 @@ else
   bad "L3" "could not start the listener container"
 fi
 
+# L4: PROOF's decode on 385dc9d, as a DIFFERENTIAL test. 32 rules; deny_cKK fires (position of character KK in
+# ALPHA) + 1 times. With per-rule counts in the output, the summary spelled the secret out. Two plans whose secrets
+# differ but have the SAME LENGTH must now give byte-identical output and summary. (Same length, because which
+# rules fire is the documented residual: here, one bit per rule says whether the value is longer than KK.)
+SECRET_B="Q9ZZ1X-ABCD-EFGHI-0000"
+[ "${#SECRET_B}" -eq "${#SECRET}" ] || { bad "L4 setup" "the two secrets must have one length"; }
+sed "s/$SECRET/$SECRET_B/" "$tmp/plan.json" > "$tmp/plan-b.json"
+ALPHA="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+rules=""
+for k in $(seq 0 31); do
+  rules="$rules
+deny_c$(printf '%02d' "$k") contains m if {
+  some rc in input.resource_changes
+  pw := rc.change.after.password
+  count(pw) > $k
+  p := indexof(\"$ALPHA\", substring(pw, $k, 1))
+  some i in numbers.range(0, p)
+  m := sprintf(\"%d\", [i])
+}"
+done
+pol decode d.rego "package main
+import rego.v1
+$rules"
+run_case "L4a PROOF's decode policy, plan A" 1 "policy_dir: FAILED" pol/decode
+a="$last"
+run_case "L4b PROOF's decode policy, plan B (another secret, same length)" 1 "policy_dir: FAILED" pol/decode "$tmp/bin" STUB_PLAN="$tmp/plan-b.json"
+b="$last"
+if grep -qF "$SECRET_B" "$b/out" "$b/summary"; then bad "L4 plan B's value" "🔴 leaked"
+elif cmp -s "$a/out" "$b/out" && cmp -s "$a/summary" "$b/summary"; then
+  ok "L4 two different secrets give byte-identical output and summary: nothing of the value is encoded"
+else
+  bad "L4 differential" "🔴 the output depends on the secret: $(diff "$a/summary" "$b/summary" | head -4 | tr '\n' ' ')"
+fi
 echo "── passes and failures ──"
-run_case "P1 a policy that passes" 0 "policy_dir: 1 passed, 0 failed, 0 warned" pol/good
-in_summary "policy_dir: 1 passed, 0 failed, 0 warned" && ok "P1 the counts are in the step summary" || bad "P1 summary" "$(cat "$last/summary")"
-run_case "P2 warnings alone don't fail the job" 0 "- ⚠️ main.warn_db: 1" pol/warnonly
-run_case "P3 every package is checked (--all-namespaces), violation_ rules count" 1 "- ❌ tf.guard.violation_db: 1" pol/otherns
-run_case "P4 a nested policy_dir path" 0 "1 passed" pol/good/
+run_case "P1 a policy that passes" 0 "policy_dir: passed" pol/good
+[ "$(cat "$last/summary")" = "policy_dir: passed (messages, counts and warnings are withheld: they can carry plan values)" ] && ok "P1 the summary is EXACTLY the one pass line" || bad "P1 summary" "$(cat "$last/summary")"
+run_case "P2 warnings alone don't fail the job" 0 "policy_dir: passed" pol/warnonly
+! grep -qF "warn_db" "$last/out" "$last/summary" && ok "P2 a warning is not shown (withheld, like counts)" || bad "P2 warning shown" "$(cat "$last/out")"
+run_case "P3 every package is checked (--all-namespaces), violation_ rules count" 1 "- ❌ tf.guard.violation_db" pol/otherns
+run_case "P4 a nested policy_dir path" 0 "policy_dir: passed" pol/good/
 
 echo "── fails closed ──"
 run_case "F1 a policy that doesn't load" 1 "conftest did not run" pol/bad

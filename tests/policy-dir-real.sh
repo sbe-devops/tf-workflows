@@ -64,8 +64,8 @@ echo "── the step's output ──"; cat "$tmp/out"; echo "── its summary
 [ "$rc" -eq 1 ] && ok "the policy's deny fails the step (rc 1)" || bad "rc" "want 1, got $rc"
 grep -qF "$SECRET" "$tmp/out" "$tmp/summary" && bad "THE VALUE" "🔴 the sensitive value leaked into the output or summary" \
   || ok "the sensitive value is nowhere in the output or the summary"
-grep -qF -- "- ❌ main.deny_password_in_data: 1" "$tmp/out" && ok "the failing rule is named" || bad "rule name" "not in the output"
-grep -qF -- "- ⚠️ main.warn_meta: 1" "$tmp/summary" && ok "the warning rule is named, in the summary" || bad "warn name" "not in the summary"
+grep -qxF -- "- ❌ main.deny_password_in_data" "$tmp/out" && ok "the failing rule is named (no count)" || bad "rule name" "not in the output"
+grep -qF "warn_meta" "$tmp/out" "$tmp/summary" && bad "warning" "a warning was shown" || ok "the warning is withheld"
 grep -qE 'PRINTED|the password is' "$tmp/out" && bad "message" "a message or print() reached the output" || ok "no message, no print() output"
 [ -z "$(find "$tmp/rt" -mindepth 1 -print -quit)" ] && ok "the plan JSON and results are gone" || bad "left behind" "$(find "$tmp/rt" -mindepth 1)"
 [ "$fail" -eq 0 ] && echo "policy-dir-real: all checks passed"
