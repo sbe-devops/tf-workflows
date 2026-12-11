@@ -28,10 +28,15 @@ Runs on pull requests. Performs the following steps in order:
 **`policy_dir`: a Rego policy gate where nothing from the plan leaves the job.** Opt-in. `policy_dir` is a directory of Rego files in your checkout (e.g. `policy/terraform`). After a successful plan, conftest v0.71.1 (its image pinned by digest) runs on the plan JSON, across every package (`--all-namespaces`). A `deny`/`violation` rule that fires fails the job; a `warn` rule doesn't fail it.
 
 - **What leaves the job: pass/fail, and WHICH rules fired.** The plan JSON holds every value in clear, sensitive ones included. So the log, the step summary and the PR comment show only pass/fail and the sorted **set** of failing rule names (`<package>.<rule>`). Never a message or metadata (they can quote plan values), never a count (a policy can encode a value in how many times a rule fires: PROOF decoded a test secret from per-rule counts), never a warning, never `print()` output, never conftest's error output.
-- **The residual, stated:** which rules fired is one bit per rule per run. A policy could use it to signal facts about the plan, at most one bit per rule, and every such rule is in your own policy's diff, reviewed like any code. That is within the trust the caller already has: its own Terraform runs in the same job, with the same role.
+- **The residuals, stated.** A policy can still signal facts about the plan through what the job shows, and every such signal is in your own policy's diff, reviewed like any code:
+  - **which rules fired:** one bit per rule per run;
+  - **error versus fail:** a policy that errors only on some plans (a builtin error, `--show-builtin-errors`) gives "conftest did not run" instead of a pass or a fail, so one more state per run;
+  - **timing:** how long the check takes is visible in the job log (PROOF measured 0.30 s vs 4.70 s from a policy that slows on one character), a few bits per run. It's bounded: conftest is **killed after 300 s** and the job fails closed, which also stops a policy that hangs.
+
+  That is within the trust the caller already has: its own Terraform runs in the same job, with the same role.
 - **Warnings (`warn` rules) are not shown in CI**, for the same reason; read them locally.
 - **How:** the plan JSON is written by the real terraform binary (not setup-terraform's wrapper, which copies stdout into the log), into a temporary directory removed when the step ends. conftest runs with **no network** (`http.send` can't carry anything out), the plan and the policies read-only. A rule name is conftest's own `data.<package>.<rule>` path, which a policy can't set.
-- **Fails closed:** a path outside the checkout, a directory with no `.rego` file, a policy that doesn't load, a builtin error (`--show-builtin-errors`: without it a failing builtin makes its rule undefined, which would pass), policies with no `deny`/`violation`/`warn` rule at all, and any conftest error each fail the job.
+- **Fails closed:** a run over the 300 s limit (the container is killed), a path outside the checkout, a directory with no `.rego` file, a policy that doesn't load, a builtin error (`--show-builtin-errors`: without it a failing builtin makes its rule undefined, which would pass), policies with no `deny`/`violation`/`warn` rule at all, and any conftest error each fail the job.
 - **To read the messages, counts and warnings**, run conftest on your own machine: `terraform show -json tfplan > plan.json && conftest test plan.json -p <policy_dir> --all-namespaces`.
 
 Intended trigger: `on: pull_request` targeting `main`.
