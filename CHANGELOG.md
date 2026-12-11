@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ## [Unreleased]
 
+### Added
+
+- **`tf-plan.yml` `policy_dir`** (opt-in): conftest v0.71.1 (by digest, no network) checks the plan against the caller's Rego, every package; a `deny`/`violation` fails the job. **Only pass/fail and the set of failing rule names leave the job** (the log, the step summary, the PR comment): never messages, metadata, counts, warnings, `print()` or conftest's errors. The residual (one bit per rule per run, which rules fired) is documented; the plan JSON is read through `terraform-bin` and deleted. Fails closed on a bad path, no Rego, a policy that doesn't load, a builtin error, or no rule at all. Tests: `tests/policy-dir.sh` (a policy that tries every leak channel, incl. a live listener for `http.send`), `tests/mutate-policy-dir.sh`, `tests/policy-dir-real.sh` (a real plan with a sensitive variable, the wrapper installed). CE-2026-12-11-05..08.
+
 ### Changed
 
 - **Every action now runs on Node.js 24** (no more "Node.js 20 is deprecated" annotations), each SHA-pinned with its version comment:

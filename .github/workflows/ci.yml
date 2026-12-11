@@ -121,6 +121,29 @@ jobs:
       - name: Shellcheck the test scripts
         run: shellcheck tests/*.sh
 
+  # ── tf-plan.yml policy_dir (CE-2026-12-11-05..08): nothing from the plan leaves the job ────────
+  # The step's own bytes with REAL conftest (the pinned image) on fixture plans and a policy that tries every
+  # channel to leak a value; then its mutants; then the same step after a REAL terraform plan with
+  # setup-terraform's wrapper installed (the step must read the plan through terraform-bin, not the wrapper).
+  policy-dir:
+    name: tf-plan policy_dir (leaks, fail-closed, mutants, real plan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user 'pyyaml==6.0.2'
+      - name: tests/policy-dir.sh
+        run: tests/policy-dir.sh
+      - name: tests/mutate-policy-dir.sh
+        run: tests/mutate-policy-dir.sh
+      # The wrapper ON (setup-terraform's default), as in tf-plan.yml.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - name: tests/policy-dir-real.sh
+        run: tests/policy-dir-real.sh
+
   # ── tf-module-ci.yml itself, at this PR's head, on two fixture modules ───────────────
   #
   # The gates above read the workflow's text. These run it. `plain` is the shape 18

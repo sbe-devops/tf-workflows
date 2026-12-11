@@ -50,7 +50,7 @@ echo "-- holds nothing"
 mutate C1 $S "no step uses bridgecrewio/checkov-action" "the third-party action is back (a step before init)" tf-plan.yml \
   '      - name: Terraform Init\n' '      - uses: bridgecrewio/checkov-action@6f26dc90000b74feb589a906cdfae540f5119895\n\n      - name: Terraform Init\n'
 mutate C2 $S "pinned by DIGEST" "the image by its (mutable) tag" tf-plan.yml "$DIG" 'ghcr.io/bridgecrewio/checkov:3.3.29'
-mutate C3 $S "exactly the pinned one" "checkov gets the network (--network none dropped)" tf-plan.yml 'docker run --rm --network none -v' 'docker run --rm -v'
+mutate C3 $S "exactly the pinned one" "checkov gets the network (--network none dropped)" tf-plan.yml 'docker run --rm --network none -v "$PWD:/tf:ro"' 'docker run --rm -v "$PWD:/tf:ro"'
 mutate C4 $S "exactly the pinned one" "the working dir mounted writable (:ro dropped)" tf-plan.yml '/tf:ro" -w /tf' '/tf" -w /tf'
 mutate C5 $S "exactly the pinned one" "results uploaded to Prisma (--bc-api-key)" tf-plan.yml ' --soft-fail -o cli\n\n      - name: Terraform Init' ' --soft-fail -o cli --bc-api-key x\n\n      - name: Terraform Init'
 mutate C6 $S "keys are exactly" "PROOF's exposure: the token handed to checkov (env GITHUB_PAT)" tf-plan.yml \
