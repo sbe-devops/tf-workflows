@@ -30,7 +30,7 @@ mutate() { # mutate <name> <perl -0 program>
 # Nothing leaves the job
 mutate "X1  the failing rule's MESSAGE is reported"        's/name = rule\(r, item\)/name = str(item.get("msg"))/'
 mutate "X2  conftest's stderr reaches the log"             's/--show-builtin-errors \\\n            > "\$work\/result.json" 2>\/dev\/null \|\| rc=\$\?/--show-builtin-errors \\\n            > "\$work\/result.json" || rc=\$?/'
-mutate "X3  the container has a network"                  's/docker run --rm --network none -v/docker run --rm -v/'
+mutate "X3  the container has a network"                  's/docker run --rm --network none -v "\$work:\/in:ro"/docker run --rm -v "\$work:\/in:ro"/'
 mutate "X4  the plan JSON is left behind"                  's/          trap .rm -rf "\$work". EXIT\n//; s/          rm -f "\$work\/plan\.json"\n//'
 mutate "X5  the setup-terraform wrapper is accepted"       's/\|\| no "terraform is a script/|| true "terraform is a script/'
 mutate "X6  terraform show's stderr reaches the log"       's/show -json tfplan > "\$work\/plan\.json" 2>\/dev\/null \|\|/show -json tfplan > "\$work\/plan.json" ||/'
