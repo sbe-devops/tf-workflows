@@ -340,6 +340,12 @@ jobs:
         env:
           POLICY_DIR: ${{ inputs.policy_dir }}
           CONFTEST_IMAGE: docker.io/openpolicyagent/conftest@sha256:0e77cdf7c1fcde035f3c579e4aaa6664ee2a8be5777eaa9af9f520cdd02280c0
+          # A hard limit on the conftest run, in seconds (PROOF on #23: `docker run` has no timeout, so a slow or
+          # looping policy hung the job, and run time is itself a channel). Over it, the named container is
+          # stopped with `docker kill`, directly, not by relying on the CLI to forward a signal (measured: a killed
+          # CLI does forward it, so this is belt and braces for a stuck CLI or a process that ignores it), and
+          # the step fails closed.
+          CONFTEST_TIMEOUT: "300"
         run: |
           set -uo pipefail
           no()  { echo "::error title=policy_dir::$1"; echo "❌ policy_dir: $1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit 1; }
@@ -357,10 +363,21 @@ jobs:
           # setup-terraform's wrapper is a node SCRIPT that copies stdout to the log and to a step output.
           [ "$(head -c 2 "$tf")" != '#!' ] || no "terraform is a script, not the real binary: the setup-terraform wrapper would log the plan JSON"
           "$tf" show -json tfplan > "$work/plan.json" 2>/dev/null || no "terraform show -json failed (its output is withheld)"
-          rc=0
-          docker run --rm --network none -v "$work:/in:ro" -v "$pol:/policy:ro" "$CONFTEST_IMAGE" \
+          [[ "$CONFTEST_TIMEOUT" =~ ^[1-9][0-9]{0,4}$ ]] || no "CONFTEST_TIMEOUT '$CONFTEST_TIMEOUT' is not a whole number of seconds"
+          name="tf-plan-policy-$(basename "$work" | tr -cd 'A-Za-z0-9')"
+          docker run --rm --name "$name" --network none -v "$work:/in:ro" -v "$pol:/policy:ro" "$CONFTEST_IMAGE" \
             test /in/plan.json -p /policy --all-namespaces --no-color --output json --show-builtin-errors \
-            > "$work/result.json" 2>/dev/null || rc=$?
+            > "$work/result.json" 2>/dev/null &
+          pid=$! waited=0 rc=""
+          while kill -0 "$pid" 2>/dev/null; do
+            if [ "$waited" -ge "$CONFTEST_TIMEOUT" ]; then
+              docker kill "$name" >/dev/null 2>&1; wait "$pid" 2>/dev/null
+              rm -f "$work/plan.json"
+              no "conftest ran over ${CONFTEST_TIMEOUT}s and was stopped: a policy that slow (or looping) checks nothing"
+            fi
+            sleep 1; waited=$((waited + 1))
+          done
+          wait "$pid"; rc=$?
           rm -f "$work/plan.json"
           python3 -I - "$work/result.json" "$rc" <<'PY'
           import json, os, re, sys

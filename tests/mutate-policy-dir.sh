@@ -6,7 +6,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 wf="$here/../.github/workflows/tf-plan.yml"
-EXPECTED=18
+EXPECTED=21
 killed=0 survived=0 defects=0
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/polmut.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
@@ -29,13 +29,16 @@ mutate() { # mutate <name> <perl -0 program>
 
 # Nothing leaves the job
 mutate "X1  the failing rule's MESSAGE is reported"        's/name = rule\(r, item\)/name = str(item.get("msg"))/'
-mutate "X2  conftest's stderr reaches the log"             's/--show-builtin-errors \\\n            > "\$work\/result.json" 2>\/dev\/null \|\| rc=\$\?/--show-builtin-errors \\\n            > "\$work\/result.json" || rc=\$?/'
-mutate "X3  the container has a network"                  's/docker run --rm --network none -v "\$work:\/in:ro"/docker run --rm -v "\$work:\/in:ro"/'
+mutate "X2  conftest's stderr reaches the log"             's/            > "\$work\/result\.json" 2>\/dev\/null &\n/            > "\$work\/result.json" &\n/'
+mutate "X3  the container has a network"                  's/--network none -v "\$work:\/in:ro"/-v "\$work:\/in:ro"/'
 mutate "X4  the plan JSON is left behind"                  's/          trap .rm -rf "\$work". EXIT\n//; s/          rm -f "\$work\/plan\.json"\n//'
 mutate "X5  the setup-terraform wrapper is accepted"       's/\|\| no "terraform is a script/|| true "terraform is a script/'
 mutate "X6  terraform show's stderr reaches the log"       's/show -json tfplan > "\$work\/plan\.json" 2>\/dev\/null \|\|/show -json tfplan > "\$work\/plan.json" ||/'
 mutate "X7  per-rule counts are reported again (PROOF)"   's/out\(f"- ❌ \{name\}"\)/out(f"- ❌ {name}: {fails[name]}")/'
 mutate "X8  warning rules are listed with the failures"     's/for name in sorted\(fails\):/for name in sorted({**fails, **warns}):/'
+mutate "TO1 the limit never fires"                        's/if \[ "\$waited" -ge "\$CONFTEST_TIMEOUT" \]; then/if false; then/'
+mutate "TO2 the container is not docker-killed (only the CLI)" 's/docker kill "\$name" >\/dev\/null 2>&1; wait "\$pid" 2>\/dev\/null/kill "\$pid"; wait "\$pid" 2>\/dev\/null/'
+mutate "TO3 a malformed limit is not refused"               's/\|\| no "CONFTEST_TIMEOUT .\$CONFTEST_TIMEOUT. is not a whole number of seconds"/|| true/'
 # Fails closed
 mutate "C1  builtin errors leave a rule undefined (pass)"  's/ --show-builtin-errors \\/ \\/'
 mutate "C2  only package main is checked"                  's/ --all-namespaces / /'

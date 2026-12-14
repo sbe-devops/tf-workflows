@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ## [Unreleased]
 
+### Fixed
+
+- **`tf-plan.yml` `policy_dir`: conftest is bounded.** A run over 300 s is stopped (the named container is `docker kill`ed directly) and the job fails closed; before, a slow or looping policy hung the job. The README names the two further residuals PROOF measured on #23: error-versus-fail (one state per run) and timing (bounded by the limit). Tests T1-T2, mutants TO1-TO3.
+
 ### Added
 
 - **`tf-plan.yml` `policy_dir`** (opt-in): conftest v0.71.1 (by digest, no network) checks the plan against the caller's Rego, every package; a `deny`/`violation` fails the job. **Only pass/fail and the set of failing rule names leave the job** (the log, the step summary, the PR comment): never messages, metadata, counts, warnings, `print()` or conftest's errors. The residual (one bit per rule per run, which rules fired) is documented; the plan JSON is read through `terraform-bin` and deleted. Fails closed on a bad path, no Rego, a policy that doesn't load, a builtin error, or no rule at all. Tests: `tests/policy-dir.sh` (a policy that tries every leak channel, incl. a live listener for `http.send`), `tests/mutate-policy-dir.sh`, `tests/policy-dir-real.sh` (a real plan with a sensitive variable, the wrapper installed). CE-2026-12-11-05..08.
