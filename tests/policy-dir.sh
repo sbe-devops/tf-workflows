@@ -34,8 +34,9 @@ assert len(s) == 1, s
 open(sys.argv[2] + "/step.sh", "w").write(s[0]["run"])
 open(sys.argv[2] + "/image", "w").write(s[0]["env"]["CONFTEST_IMAGE"])
 open(sys.argv[2] + "/timeout", "w").write(s[0]["env"]["CONFTEST_TIMEOUT"])
+open(sys.argv[2] + "/clitimeout", "w").write(s[0]["env"].get("DOCKER_CLI_TIMEOUT", ""))
 PY
-IMAGE="$(cat "$tmp/image")" TIMEOUT="$(cat "$tmp/timeout")"
+IMAGE="$(cat "$tmp/image")" TIMEOUT="$(cat "$tmp/timeout")" CLITIMEOUT="$(cat "$tmp/clitimeout")"
 DOCKER_DIR="$(dirname "$(command -v docker)")" || { echo "no docker"; exit 2; }
 
 # The compiled terraform stub: `show -json tfplan` prints $STUB_PLAN; with STUB_FAIL set it fails, printing that
@@ -107,7 +108,7 @@ run_case() {
   cp -R "$tmp/pol" "$c/ws/pol"; ln -s "$tmp" "$c/ws/outside"
   echo "binary plan" > "$c/ws/stack/tfplan"; : > "$c/summary"
   (cd "$c/ws/stack" && env PATH="$tfdir:$DOCKER_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
-      STUB_PLAN="$tmp/plan.json" POLICY_DIR="$pd" CONFTEST_IMAGE="${IMG:-$IMAGE}" CONFTEST_TIMEOUT="$TIMEOUT" GITHUB_WORKSPACE="$c/ws" \
+      STUB_PLAN="$tmp/plan.json" POLICY_DIR="$pd" CONFTEST_IMAGE="${IMG:-$IMAGE}" CONFTEST_TIMEOUT="$TIMEOUT" DOCKER_CLI_TIMEOUT="$CLITIMEOUT" GITHUB_WORKSPACE="$c/ws" \
       RUNNER_TEMP="$c/rt" GITHUB_STEP_SUMMARY="$c/summary" "$@" bash "$tmp/step.sh") > "$c/out" 2>&1
   local rc=$?
   if grep -qF "$SECRET" "$c/out" "$c/summary"; then bad "$name" "🔴 THE PLAN VALUE LEAKED: $(grep -hF "$SECRET" "$c/out" "$c/summary" | head -2 | cut -c1-200)"; return; fi
@@ -209,6 +210,29 @@ took=$(( $(date +%s) - t0 ))
 left="$(docker ps -q --filter "name=tf-plan-policy-" 2>/dev/null)"
 [ -z "$left" ] && ok "T1 no conftest container is left running after the stop" || { bad "T1 container" "still running: $left"; echo "$left" | xargs docker kill >/dev/null 2>&1; }
 run_case "T2 a limit that isn't a whole number of seconds is refused" 1 "is not a whole number of seconds" pol/good "$tmp/bin" CONFTEST_TIMEOUT=1m
+run_case "T3 a docker CLI limit that isn't a whole number of seconds is refused" 1 "DOCKER_CLI_TIMEOUT '0' is not a whole number" pol/good "$tmp/bin" DOCKER_CLI_TIMEOUT=0
+
+echo "── a stuck docker CLI can't hang the step (PROOF and INFRA on #25) ──"
+# A fake docker where EVERY call (run, kill, rm) hangs and ignores SIGTERM (an ignored signal survives exec, so it
+# is ONE process: nothing is orphaned when it is SIGKILLed), the way a CLI talking to a stuck
+# daemon does. It logs "<pid> <subcommand>". A watchdog SIGKILLs the step after 25 s, so a mutant that hangs
+# fails this case instead of hanging the harness.
+mkdir -p "$tmp/hungbin"; ln -s "$tmp/bin/terraform-bin" "$tmp/hungbin/terraform-bin"
+printf '#!/bin/bash\necho "$$ $1" >> "$HUNG_LOG"\ntrap "" TERM INT HUP\nexec sleep 3600\n' > "$tmp/hungbin/docker"
+chmod +x "$tmp/hungbin/docker"; : > "$tmp/hung.log"
+( sleep 25; pkill -KILL -f "bash $tmp/step.sh" ) >/dev/null 2>&1 & dog=$!
+t0=$(date +%s)
+run_case "H1 conftest over the limit with every docker call stuck: the step still ends, failing closed" 1 "conftest ran over 2s and was stopped" pol/good "$tmp/hungbin" CONFTEST_TIMEOUT=2 DOCKER_CLI_TIMEOUT=2 HUNG_LOG="$tmp/hung.log"
+took=$(( $(date +%s) - t0 ))
+kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
+[ "$took" -lt 20 ] && ok "H1 it ended in ${took}s (limit 2 s + docker kill 2 s + docker rm 2 s), not at the watchdog's 25 s" || bad "H1 time" "took ${took}s"
+[ "$(cut -d' ' -f2 "$tmp/hung.log" | tr '\n' ' ')" = "run kill rm " ] && ok "H1 it ran docker run, then docker kill, then docker rm (the kill failed)" || bad "H1 calls" "$(tr '\n' ' ' < "$tmp/hung.log")"
+sleep 1; alive=""
+while read -r p _; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done < "$tmp/hung.log"
+[ -z "$alive" ] && ok "H1 no docker CLI process is left running (each one SIGKILLed)" || bad "H1 processes" "still running:$alive"
+# Clean up by PID (the fake execs `sleep`, so its command line no longer names hungbin): a regression that
+# leaves them running must not leave them behind after the harness.
+while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$tmp/hung.log"
 echo "── fails closed ──"
 run_case "F1 a policy that doesn't load" 1 "conftest did not run" pol/bad
 run_case "F2 a directory with no .rego file" 1 "holds no .rego file" pol/empty
@@ -239,6 +263,7 @@ check(re.fullmatch(r"docker\.io/openpolicyagent/conftest@sha256:[0-9a-f]{64}", p
 r = p["run"]
 check('docker run --rm --name "$name" --network none -v "$work:/in:ro" -v "$pol:/policy:ro" "$CONFTEST_IMAGE"' in r, "W6 --network none, the plan and the policies read-only, a named container")
 check(p["env"].get("CONFTEST_TIMEOUT") == "300" and 'docker kill "$name"' in r, "W12 a hard 300 s limit, enforced by killing the named container")
+check(p["env"].get("DOCKER_CLI_TIMEOUT") == "30" and 'bounded docker kill "$name" || bounded docker rm -f "$name"' in r and 'kill -KILL "$pid"' in r, "W13 docker kill and docker rm bounded at 30 s each, then the CLI SIGKILLed")
 check("--all-namespaces" in r and "--output json" in r and "--show-builtin-errors" in r and "--trace" not in r, "W7 every package, builtin errors fatal, JSON to a file, no trace")
 check(p["env"].get("POLICY_DIR") == "${{ inputs.policy_dir }}" and "${{" not in r, "W8 policy_dir reaches the script through env only")
 c = [s for s in st if s.get("name") == "Post Plan to PR"][0]
