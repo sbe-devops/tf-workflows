@@ -213,11 +213,12 @@ run_case "T2 a limit that isn't a whole number of seconds is refused" 1 "is not 
 run_case "T3 a docker CLI limit that isn't a whole number of seconds is refused" 1 "DOCKER_CLI_TIMEOUT '0' is not a whole number" pol/good "$tmp/bin" DOCKER_CLI_TIMEOUT=0
 
 echo "── a stuck docker CLI can't hang the step (PROOF and INFRA on #25) ──"
-# A fake docker where EVERY call (run, kill, rm) hangs and ignores SIGTERM, the way a CLI talking to a stuck
+# A fake docker where EVERY call (run, kill, rm) hangs and ignores SIGTERM (an ignored signal survives exec, so it
+# is ONE process: nothing is orphaned when it is SIGKILLed), the way a CLI talking to a stuck
 # daemon does. It logs "<pid> <subcommand>". A watchdog SIGKILLs the step after 25 s, so a mutant that hangs
 # fails this case instead of hanging the harness.
 mkdir -p "$tmp/hungbin"; ln -s "$tmp/bin/terraform-bin" "$tmp/hungbin/terraform-bin"
-printf '#!/bin/bash\necho "$$ $1" >> "$HUNG_LOG"\ntrap "" TERM INT HUP\nwhile :; do sleep 1; done\n' > "$tmp/hungbin/docker"
+printf '#!/bin/bash\necho "$$ $1" >> "$HUNG_LOG"\ntrap "" TERM INT HUP\nexec sleep 3600\n' > "$tmp/hungbin/docker"
 chmod +x "$tmp/hungbin/docker"; : > "$tmp/hung.log"
 ( sleep 25; pkill -KILL -f "bash $tmp/step.sh" ) >/dev/null 2>&1 & dog=$!
 t0=$(date +%s)
@@ -229,7 +230,9 @@ kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
 sleep 1; alive=""
 while read -r p _; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done < "$tmp/hung.log"
 [ -z "$alive" ] && ok "H1 no docker CLI process is left running (each one SIGKILLed)" || bad "H1 processes" "still running:$alive"
-pkill -KILL -f "$tmp/hungbin/docker" 2>/dev/null
+# Clean up by PID (the fake execs `sleep`, so its command line no longer names hungbin): a regression that
+# leaves them running must not leave them behind after the harness.
+while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$tmp/hung.log"
 echo "── fails closed ──"
 run_case "F1 a policy that doesn't load" 1 "conftest did not run" pol/bad
 run_case "F2 a directory with no .rego file" 1 "holds no .rego file" pol/empty
