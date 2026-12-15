@@ -23,4 +23,4 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: sbe-devops/security-actions/.github/actions/skip-marker-check@725b8e8952f67c859872e92377aac7b5c2926760 # v0.6.0
+      - uses: sbe-devops/security-actions/.github/actions/skip-marker-check@v0.6.0
