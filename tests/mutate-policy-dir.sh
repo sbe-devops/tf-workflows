@@ -6,7 +6,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 wf="$here/../.github/workflows/tf-plan.yml"
-EXPECTED=21
+EXPECTED=26
 killed=0 survived=0 defects=0
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/polmut.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
@@ -37,7 +37,12 @@ mutate "X6  terraform show's stderr reaches the log"       's/show -json tfplan 
 mutate "X7  per-rule counts are reported again (PROOF)"   's/out\(f"- ❌ \{name\}"\)/out(f"- ❌ {name}: {fails[name]}")/'
 mutate "X8  warning rules are listed with the failures"     's/for name in sorted\(fails\):/for name in sorted({**fails, **warns}):/'
 mutate "TO1 the limit never fires"                        's/if \[ "\$waited" -ge "\$CONFTEST_TIMEOUT" \]; then/if false; then/'
-mutate "TO2 the container is not docker-killed (only the CLI)" 's/docker kill "\$name" >\/dev\/null 2>&1; wait "\$pid" 2>\/dev\/null/kill "\$pid"; wait "\$pid" 2>\/dev\/null/'
+mutate "TO2 the container is not stopped (only the CLI is killed)" 's/bounded docker kill "\$name" \|\| bounded docker rm -f "\$name"/:/'
+mutate "TO4 docker kill is unbounded"                     's/bounded docker kill "\$name" \|\|/docker kill "\$name" >\/dev\/null 2>&1 ||/'
+mutate "TO5 docker rm is unbounded"                       's/\|\| bounded docker rm -f "\$name"/|| docker rm -f "\$name" >\/dev\/null 2>&1/'
+mutate "TO6 the docker run CLI is not SIGKILLed"         's/kill -KILL "\$pid" 2>\/dev\/null; //'
+mutate "TO7 a bounded call never times out"              's/\[ "\$s" -lt "\$DOCKER_CLI_TIMEOUT" \] \|\|/true ||/'
+mutate "TO8 a malformed docker CLI limit is not refused" 's/\|\| no "DOCKER_CLI_TIMEOUT .\$DOCKER_CLI_TIMEOUT. is not a whole number of seconds"/|| true/'
 mutate "TO3 a malformed limit is not refused"               's/\|\| no "CONFTEST_TIMEOUT .\$CONFTEST_TIMEOUT. is not a whole number of seconds"/|| true/'
 # Fails closed
 mutate "C1  builtin errors leave a rule undefined (pass)"  's/ --show-builtin-errors \\/ \\/'

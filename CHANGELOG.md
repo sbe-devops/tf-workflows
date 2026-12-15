@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ### Fixed
 
+- **`tf-plan.yml` `policy_dir`: a stuck docker CLI can't hang the step** (PROOF and INFRA on #25). Over the conftest limit, `docker kill` (then `docker rm -f` if it fails) is each SIGKILLed after 30 s (`DOCKER_CLI_TIMEOUT`), and then the `docker run` CLI itself is SIGKILLed, so the final `wait` returns at once. Before, both the kill and the wait were unbounded. Tests T3 and H1 (a fake docker whose every call hangs and ignores SIGTERM, under a watchdog), wiring W13, mutants TO4-TO8; TO2 rewritten.
 - **`tf-plan.yml` `policy_dir`: conftest is bounded.** A run over 300 s is stopped (the named container is `docker kill`ed directly) and the job fails closed; before, a slow or looping policy hung the job. The README names the two further residuals PROOF measured on #23: error-versus-fail (one state per run) and timing (bounded by the limit). Tests T1-T2, mutants TO1-TO3.
 
 ### Added
