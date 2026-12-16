@@ -1,0 +1,32 @@
+# Every `uses` pinned so it can't move (CE-2026-12-14-03, the tj-actions/changed-files tag hijack): a third-party
+# action on a full commit SHA with its `# vX.Y.Z`, an sbe-devops action on an exact release tag. --resolve also
+# checks each third-party pin still equals its tag upstream. A failed SCHEDULED run opens (or comments on) one
+# tracking issue here; no other event opens one. The check is security-actions' shared `pins` action.
+name: pins
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "23 13 * * 1" # Mondays 13:23 UTC: a tag can move upstream between PRs
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  pins:
+    name: every action pinned
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # used only by a failed scheduled run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sbe-devops/security-actions/.github/actions/pins@v0.9.0
+        with:
+          issue-on-failure: "true"
