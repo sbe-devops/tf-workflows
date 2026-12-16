@@ -8,6 +8,11 @@ name: Terraform Module CI
 on:
   workflow_call:
     inputs:
+      runs-on:
+        description: "The runner label for the job. Defaults to GitHub-hosted ARM (ubuntu-24.04-arm), which costs less per minute than x64; pass `ubuntu-24.04` for x64."
+        type: string
+        required: false
+        default: ubuntu-24.04-arm
       working_directory:
         description: "Path to the Terraform module root"
         required: false
@@ -59,7 +64,7 @@ env:
 jobs:
   validate:
     name: Validate
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     # Hang protection — fmt/validate/tflint/checkov on a single module.
     # Without this a stuck job runs to GitHub's 360-minute default.
     timeout-minutes: 15

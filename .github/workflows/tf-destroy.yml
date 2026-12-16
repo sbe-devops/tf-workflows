@@ -17,6 +17,11 @@ name: Terraform Destroy
 on:
   workflow_call:
     inputs:
+      runs-on:
+        description: "The runner label for the job. Defaults to GitHub-hosted ARM (ubuntu-24.04-arm), which costs less per minute than x64; pass `ubuntu-24.04` for x64."
+        type: string
+        required: false
+        default: ubuntu-24.04-arm
       working_directory:
         description: "Path to the Terraform root module to DESTROY (relative to the repo root). Must appear verbatim in destroyable_directories."
         required: true
@@ -81,7 +86,7 @@ env:
 jobs:
   destroy:
     name: Destroy
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     # 🔴 THE REVIEWER GATE LIVES HERE, NOT IN THE CALLER. `jobs.<id>.environment`
     # is not a valid key on a job that is a `uses:` reusable-workflow call, so the
     # README's original example — `environment: teardown` next to `uses:` — was

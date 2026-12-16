@@ -8,6 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This re
 
 ## [Unreleased]
 
+### Changed
+
+- **Every reusable job now runs on ARM (`ubuntu-24.04-arm`) by default, through a new `runs-on` input.** Covers `tf-plan.yml`, `tf-apply.yml`, `tf-destroy.yml` and `tf-module-ci.yml` (previously `ubuntu-latest`, x64) and `tf-changed-stacks.yml` (already ARM; it now takes the input too). **A caller that bumps to this release moves to ARM unless it passes `runs-on: ubuntu-24.04`.** ARM minutes cost less than x64.
+  - setup-terraform, setup-tflint, providers, and the checkov and conftest images (multi-arch indexes with `linux/arm64`) all resolve on arm64.
+  - A lock file made on another platform still works (measured; see the README).
+  - This repo's CI now runs on ARM. A new `runner-labels` job reads the run's own jobs from the API and checks each reusable landed on the runner it asked for, the x64 path included.
+
 ### Fixed
 
 - **`tf-plan.yml` `policy_dir`: a stuck docker CLI can't hang the step** (PROOF and INFRA on #25). Over the conftest limit, `docker kill` (then `docker rm -f` if it fails) is each SIGKILLed after 30 s (`DOCKER_CLI_TIMEOUT`), and then the `docker run` CLI itself is SIGKILLed, so the final `wait` returns at once. Before, both the kill and the wait were unbounded. Tests T3 and H1 (a fake docker whose every call hangs and ignores SIGTERM, under a watchdog), wiring W13, mutants TO4-TO8; TO2 rewritten.
