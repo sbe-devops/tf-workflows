@@ -472,6 +472,22 @@ difference between a list a reviewer approved and a list the dispatcher wrote.*
 | `tf-module-ci.yml` | `validate_directory` | `string` | no | `.` | Where `validate` runs, with its own `init`, relative to `working_directory`. For a module with provider aliases, an example that calls it (e.g. `examples/basic`) |
 | `tf-module-ci.yml` | `terraform_version` | `string` | no | `latest` | Terraform version for `hashicorp/setup-terraform` |
 | `tf-module-ci.yml` | `tflint_version` | `string` | no | `latest` | TFLint version for `terraform-linters/setup-tflint` |
+| `tf-plan.yml` | `runs-on` | `string` | no | `ubuntu-24.04-arm` | The runner label for the job. ARM by default (see below); pass `ubuntu-24.04` for x64 |
+| `tf-apply.yml` | `runs-on` | `string` | no | `ubuntu-24.04-arm` | The runner label for the job. ARM by default (see below); pass `ubuntu-24.04` for x64 |
+| `tf-destroy.yml` | `runs-on` | `string` | no | `ubuntu-24.04-arm` | The runner label for the job. ARM by default (see below); pass `ubuntu-24.04` for x64 |
+| `tf-module-ci.yml` | `runs-on` | `string` | no | `ubuntu-24.04-arm` | The runner label for the job. ARM by default (see below); pass `ubuntu-24.04` for x64 |
+| `tf-changed-stacks.yml` | `runs-on` | `string` | no | `ubuntu-24.04-arm` | The runner label for the job. ARM by default (see below); pass `ubuntu-24.04` for x64 |
+
+### Runners: ARM by default
+
+Each job runs on `ubuntu-24.04-arm` unless the caller passes `runs-on`. GitHub-hosted ARM minutes cost less than x64. Everything the jobs install resolves for arm64:
+- `hashicorp/setup-terraform` and `terraform-linters/setup-tflint` download for the runner's architecture.
+- Terraform providers are fetched for the platform `init` runs on.
+- The checkov and conftest images are pinned by the digest of a multi-arch index that includes `linux/arm64`.
+
+This repo's own CI proves it: `module-ci-plain` and `changed-stacks` run on the default, `changed-stacks-x64` passes `runs-on: ubuntu-24.04`, and `runner-labels` reads the run's jobs from the API and fails unless each one landed on the runner it asked for.
+
+**A lock file made on another platform still works** for registry providers. The `zh:` hashes it records cover every platform. Measured: a lock written with `-platform=linux_amd64` only, then `init` on arm64, passes both by default and with `-lockfile=readonly`. Without readonly, `init` just adds the arm64 `h1:` hash to the runner's copy.
 
 ---
 

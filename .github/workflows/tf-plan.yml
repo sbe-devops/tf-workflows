@@ -3,6 +3,11 @@ name: Terraform Plan
 on:
   workflow_call:
     inputs:
+      runs-on:
+        description: "The runner label for the job. Defaults to GitHub-hosted ARM (ubuntu-24.04-arm), which costs less per minute than x64; pass `ubuntu-24.04` for x64."
+        type: string
+        required: false
+        default: ubuntu-24.04-arm
       working_directory:
         description: "Path to the Terraform root module"
         required: true
@@ -88,7 +93,7 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     # 🔴 THE ENVIRONMENT IS AN INPUT, NOT A CALLER JOB KEY, and ADR-0046
     # Amendment 4 is why it has to exist at all: the live gate is that every
     # upper-account GitHub-OIDC role carries a `StringEquals` on the

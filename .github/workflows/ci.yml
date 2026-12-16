@@ -19,7 +19,7 @@ permissions:
 jobs:
   gates:
     name: workflow test gates
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,7 +127,7 @@ jobs:
   # setup-terraform's wrapper installed (the step must read the plan through terraform-bin, not the wrapper).
   policy-dir:
     name: tf-plan policy_dir (leaks, fail-closed, mutants, real plan)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,7 +179,7 @@ jobs:
   # the fixture might validate at its root anyway, or the example might not load it.
   aliased-fixture-is-real:
     name: aliased fixture fails at its root; a module error fails via the example
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
       TF_INPUT: "0"
@@ -228,6 +228,42 @@ jobs:
     with:
       stack_globs: tests/fixtures/module-ci/*
 
+  # The `runs-on` input reaches the runner: the same call on x64, and a check that reads this run's own jobs
+  # from the API. Default calls must land on ubuntu-24.04-arm, and this one on ubuntu-24.04.
+  changed-stacks-x64:
+    name: tf-changed-stacks · runs-on ubuntu-24.04
+    uses: ./.github/workflows/tf-changed-stacks.yml
+    with:
+      stack_globs: tests/fixtures/module-ci/*
+      runs-on: ubuntu-24.04
+
+  runner-labels:
+    name: each reusable lands on the runner asked for
+    needs: [changed-stacks, changed-stacks-x64, module-ci-plain]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Read this run's jobs and their runner labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | [.name, (.labels | join(","))] | @tsv' > jobs.tsv
+          cat jobs.tsv
+          want() {  # <job name prefix> <exact label set>
+            local got
+            got=$(awk -F'\t' -v p="$1" 'index($1, p) == 1 { print $2 }' jobs.tsv)
+            [ "$(printf '%s\n' "$got" | grep -c .)" = 1 ] || { echo "::error::expected exactly one job named '$1 …', found: '$got'"; exit 1; }
+            [ "$got" = "$2" ] || { echo "::error::'$1' ran on '$got', expected '$2'"; exit 1; }
+            echo "✓ $1 → $got"
+          }
+          want "tf-changed-stacks · live, on the fixture modules / " ubuntu-24.04-arm
+          want "tf-changed-stacks · runs-on ubuntu-24.04 / "         ubuntu-24.04
+          want "tf-module-ci · plain module, default validate_directory / " ubuntu-24.04-arm
+
   changed-stacks-plan:
     name: tf-changed-stacks · the matrix a caller plans
     needs: changed-stacks
@@ -235,7 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changed-stacks.outputs.matrix) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,7 +294,7 @@ jobs:
     concurrency:
       group: tf-workflows-selftest-apply-${{ matrix.stack }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - name: the stack and its closure arrive
